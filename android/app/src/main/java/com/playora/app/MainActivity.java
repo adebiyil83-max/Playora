@@ -78,12 +78,16 @@ public class MainActivity extends AppCompatActivity {
                     }
                 }
                 if (pendingTreeCallback != null) {
-                    try {
-                        JSONObject obj = new JSONObject();
-                        obj.put("name", pendingTreeName != null ? pendingTreeName : "Folder");
-                        obj.put("uri", pendingTreeUri != null ? pendingTreeUri : "");
-                        webView.evaluateJavascript("window.__playoraTreeResult && window.__playoraTreeResult(" + obj.toString() + ")", null);
-                    } catch (Exception e) { }
+                    final String name = pendingTreeName != null ? pendingTreeName : "Folder";
+                    final String uri = pendingTreeUri != null ? pendingTreeUri : "";
+                    runOnUiThread(() -> {
+                        try {
+                            JSONObject obj = new JSONObject();
+                            obj.put("name", name);
+                            obj.put("uri", uri);
+                            webView.evaluateJavascript("window.__playoraTreeResult && window.__playoraTreeResult(" + obj.toString() + ")", null);
+                        } catch (Exception e) { }
+                    });
                     pendingTreeCallback = null;
                 }
             });
@@ -272,15 +276,17 @@ public class MainActivity extends AppCompatActivity {
             pendingTreeUri = null;
             pendingTreeName = null;
             pendingTreeCallback = true;
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-            try {
-                treePicker.launch(intent);
-            } catch (Exception e) {
-                pendingTreeCallback = false;
+            runOnUiThread(() -> {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
                 try {
-                    webView.evaluateJavascript("window.__playoraTreeResult && window.__playoraTreeResult(null)", null);
-                } catch (Exception ex) { }
-            }
+                    treePicker.launch(intent);
+                } catch (Exception e) {
+                    pendingTreeCallback = false;
+                    try {
+                        webView.evaluateJavascript("window.__playoraTreeResult && window.__playoraTreeResult(null)", null);
+                    } catch (Exception ex) { }
+                }
+            });
         }
 
         @JavascriptInterface
