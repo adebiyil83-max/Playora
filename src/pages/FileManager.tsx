@@ -277,8 +277,8 @@ export default function FileManager() {
             <button className="btn btn-ghost" onClick={() => filesRef.current?.click()}>Select files</button>
           </>
         )}
-        <input ref={dirRef} type="file" multiple hidden {...({ webkitdirectory: '', directory: '' } as any)} onChange={e => { fallbackAdd(e.target.files); e.target.value = '' }} />
-        <input ref={filesRef} type="file" multiple hidden accept="audio/*,video/*,.srt,.vtt" onChange={e => { fallbackAdd(e.target.files); e.target.value = '' }} />
+        <input ref={dirRef} type="file" multiple style={{ position: 'absolute', opacity: 0, width: 0, height: 0, pointerEvents: 'none' }} {...({ webkitdirectory: '', directory: '' } as any)} onChange={e => { fallbackAdd(e.target.files); e.target.value = '' }} />
+        <input ref={filesRef} type="file" multiple style={{ position: 'absolute', opacity: 0, width: 0, height: 0, pointerEvents: 'none' }} accept="audio/*,video/*,.srt,.vtt" onChange={e => { fallbackAdd(e.target.files); e.target.value = '' }} />
       </div>
 
       {toast && (

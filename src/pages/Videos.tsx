@@ -130,7 +130,7 @@ export default function Videos() {
         <button className="btn btn-primary" onClick={() => fileRef.current?.click()}>
           <Upload size={16} /> Add videos
         </button>
-        <input ref={fileRef} type="file" multiple accept="video/*,.srt,.vtt" hidden onChange={e => { pickFiles(e.target.files); e.target.value = '' }} />
+        <input ref={fileRef} type="file" multiple accept="video/*,.srt,.vtt" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => { pickFiles(e.target.files); e.target.value = '' }} />
       </div>
 
       <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>

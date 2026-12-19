@@ -223,9 +223,9 @@ export default function Share() {
           <h3 style={{ fontSize: 15, marginBottom: 8 }}><Send size={15} style={{ verticalAlign: 'middle' }} /> Send from this device</h3>
           <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
             <button className="btn btn-primary" onClick={() => fileRef.current?.click()}><Download size={14} /> Add files</button>
-            <input ref={fileRef} type="file" multiple hidden onChange={e => { addFiles(e.target.files, false); e.target.value = '' }} />
+            <input ref={fileRef} type="file" multiple style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => { addFiles(e.target.files, false); e.target.value = '' }} />
             <button className="btn btn-ghost" onClick={() => folderRef.current?.click()}><FolderOpen size={14} /> Add folder</button>
-            <input ref={folderRef} type="file" multiple hidden {...({ webkitdirectory: '', directory: '' } as any)} onChange={e => { addFiles(e.target.files, true); e.target.value = '' }} />
+            <input ref={folderRef} type="file" multiple style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} {...({ webkitdirectory: '', directory: '' } as any)} onChange={e => { addFiles(e.target.files, true); e.target.value = '' }} />
           </div>
           <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
             <select className="select" style={{ maxWidth: 200 }} value="" onChange={e => { if (e.target.value) { addPlaylistToOut(e.target.value); e.target.value = '' } }} aria-label="Add a playlist to the send list">

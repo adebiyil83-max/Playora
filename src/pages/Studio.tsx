@@ -185,7 +185,7 @@ export default function Studio() {
       <div className="card" style={{ marginBottom: 12 }}>
         <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
           <button className="btn btn-primary" disabled={busy} onClick={() => fileRef.current?.click()}><Upload size={15} /> Add audio file</button>
-          <input ref={fileRef} type="file" accept="audio/*" hidden onChange={e => { const f = e.target.files?.[0]; if (f) void addFile(f); e.target.value = '' }} />
+          <input ref={fileRef} type="file" accept="audio/*" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => { const f = e.target.files?.[0]; if (f) void addFile(f); e.target.value = '' }} />
           {!recorder ? (
             <button className="btn btn-ghost" disabled={busy} onClick={() => void startRec()}><Mic size={15} /> Record take</button>
           ) : (

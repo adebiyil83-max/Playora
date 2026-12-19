@@ -465,7 +465,7 @@ export default function VideoPlayerPage() {
             </select>
             <label className="btn btn-ghost" style={{ cursor: 'pointer' }}>
               Load .srt / .vtt file
-              <input type="file" accept=".srt,.vtt" hidden onChange={handleSubtitleFile} />
+              <input type="file" accept=".srt,.vtt" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={handleSubtitleFile} />
             </label>
           </div>
           <div style={{ fontSize: 11, color: 'var(--fg-muted)', marginBottom: 10 }}>

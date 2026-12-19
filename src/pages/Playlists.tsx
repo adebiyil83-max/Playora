@@ -103,7 +103,7 @@ export default function Playlists() {
           </div>
           <div className="row" style={{ gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
             <button className="btn btn-ghost" onClick={() => artRef.current?.click()}><ImagePlus size={14} /> Set artwork</button>
-            <input ref={artRef} type="file" accept="image/*" hidden onChange={e => { void setArt(sel, e.target.files?.[0]); e.target.value = '' }} />
+            <input ref={artRef} type="file" accept="image/*" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => { void setArt(sel, e.target.files?.[0]); e.target.value = '' }} />
             {sel.artwork && <button className="btn btn-ghost" onClick={() => setPlaylistArtwork(sel.id, null)}>Remove artwork</button>}
           </div>
 

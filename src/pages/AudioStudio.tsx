@@ -84,7 +84,7 @@ export default function AudioStudio() {
         <h3 style={{ marginBottom: 8 }}>Input</h3>
         <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
           <button className="btn btn-primary" onClick={() => fileRef.current?.click()}><Upload size={16} /> Load audio file</button>
-          <input ref={fileRef} type="file" accept="audio/*" hidden onChange={e => e.target.files?.[0] && handleFile(e.target.files[0])} />
+          <input ref={fileRef} type="file" accept="audio/*" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => e.target.files?.[0] && handleFile(e.target.files[0])} />
           <button className="btn btn-ghost" disabled={recording} onClick={() => record(5)}><Mic size={16} /> Record 5s</button>
           <button className="btn btn-ghost" disabled={recording} onClick={() => record(10)}><Mic size={16} /> Record 10s</button>
           {recordedUrl && <button className="btn btn-ghost" onClick={downloadRecorded}><Download size={16} /> Download recording</button>}

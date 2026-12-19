@@ -393,7 +393,7 @@ export default function Organiser() {
             <div style={{ fontSize: 13, marginBottom: 8 }}><b>{missing.tracks.length}</b> track(s) have no cover. <b>{missing.videos.length}</b> video(s) have no thumbnail.</div>
             <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
               <button className="btn btn-primary" onClick={() => artRef.current?.click()}>Pick artwork image</button>
-              <input ref={artRef} type="file" accept="image/*" hidden onChange={e => { const f = e.target.files?.[0]; if (f) void pickArtwork(f); e.target.value = '' }} />
+              <input ref={artRef} type="file" accept="image/*" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => { const f = e.target.files?.[0]; if (f) void pickArtwork(f); e.target.value = '' }} />
               {artwork && <img src={artwork} alt="Selected artwork" style={{ width: 52, height: 52, borderRadius: 8, objectFit: 'cover' }} />}
             </div>
             <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginTop: 10 }}>

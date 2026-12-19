@@ -52,11 +52,11 @@ export default function Lyrics() {
         <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
           <label className="btn btn-primary" style={{ cursor: 'pointer' }}>
             <Upload size={16} /> Load audio
-            <input type="file" accept="audio/*" hidden onChange={e => e.target.files?.[0] && loadAudio(e.target.files[0])} />
+            <input type="file" accept="audio/*" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => e.target.files?.[0] && loadAudio(e.target.files[0])} />
           </label>
           <label className="btn btn-ghost" style={{ cursor: 'pointer' }}>
             <Upload size={16} /> Load .lrc
-            <input type="file" accept=".lrc,.txt" hidden onChange={e => e.target.files?.[0] && loadLrc(e.target.files[0])} />
+            <input type="file" accept=".lrc,.txt" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => e.target.files?.[0] && loadLrc(e.target.files[0])} />
           </label>
         </div>
         {audioUrl && <audio ref={audioRef} src={audioUrl} controls style={{ width: '100%', marginTop: 12 }} />}

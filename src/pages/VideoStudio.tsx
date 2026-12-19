@@ -79,7 +79,7 @@ export default function VideoStudio() {
       <div className="card" style={{ marginBottom: 16 }}>
         <div className="row" style={{ gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
           <button className="btn btn-primary" onClick={() => fileRef.current?.click()}><UploadIcon /> Load video</button>
-          <input ref={fileRef} type="file" accept="video/*" hidden onChange={e => e.target.files?.[0] && handleFile(e.target.files[0])} />
+          <input ref={fileRef} type="file" accept="video/*" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => e.target.files?.[0] && handleFile(e.target.files[0])} />
         </div>
         {url && (
           <div className={cinema ? '' : 'video-player-wrap'} style={cinema ? { background: '#000', padding: 20 } : {}}>

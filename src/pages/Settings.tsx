@@ -255,8 +255,8 @@ export default function Settings() {
               </>
             )}
           </div>
-          <input ref={folderRef} type="file" multiple hidden {...({ webkitdirectory: '', directory: '' } as any)} onChange={e => { const f = e.target.files; if (f?.length && addSessionRoot(f)) setDevMsg('Folder added for this session.'); e.target.value = '' }} />
-          <input ref={filesRef} type="file" multiple hidden accept="audio/*,video/*,.srt,.vtt" onChange={e => { const f = e.target.files; if (f?.length && addSessionRoot(f, { name: 'Selected files' })) setDevMsg('Files added for this session.'); e.target.value = '' }} />
+          <input ref={folderRef} type="file" multiple style={{ position: 'absolute', opacity: 0, width: 0, height: 0, pointerEvents: 'none' }} {...({ webkitdirectory: '', directory: '' } as any)} onChange={e => { const f = e.target.files; if (f?.length && addSessionRoot(f)) setDevMsg('Folder added for this session.'); e.target.value = '' }} />
+          <input ref={filesRef} type="file" multiple style={{ position: 'absolute', opacity: 0, width: 0, height: 0, pointerEvents: 'none' }} accept="audio/*,video/*,.srt,.vtt" onChange={e => { const f = e.target.files; if (f?.length && addSessionRoot(f, { name: 'Selected files' })) setDevMsg('Files added for this session.'); e.target.value = '' }} />
         </Row>
         {roots.length > 0 && (
           <div style={{ marginTop: 8, display: 'grid', gap: 6 }}>

@@ -114,7 +114,7 @@ export default function Music() {
         <button className="btn btn-primary" onClick={() => fileRef.current?.click()}>
           <Upload size={16} /> Add music
         </button>
-        <input ref={fileRef} type="file" multiple accept="audio/*,.srt,.vtt" hidden onChange={e => { pickFiles(e.target.files); e.target.value = '' }} />
+        <input ref={fileRef} type="file" multiple accept="audio/*,.srt,.vtt" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => { pickFiles(e.target.files); e.target.value = '' }} />
       </div>
 
       {/* library views */}

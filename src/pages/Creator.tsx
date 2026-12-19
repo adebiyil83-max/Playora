@@ -112,7 +112,7 @@ export default function Creator() {
         <h3 style={{ marginBottom: 8 }}><Film size={16} style={{ verticalAlign: 'middle' }} /> Slideshow from images</h3>
         <div className="row" style={{ gap: 8, marginBottom: 8 }}>
           <button className="btn btn-primary" onClick={() => imgRef.current?.click()}><Upload size={16} /> Add images</button>
-          <input ref={imgRef} type="file" multiple accept="image/*" hidden onChange={e => handleImages(e.target.files)} />
+          <input ref={imgRef} type="file" multiple accept="image/*" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => handleImages(e.target.files)} />
           <span style={{ fontSize: 12, color: 'var(--fg-muted)' }}>{images.length} images</span>
         </div>
         <button className="btn btn-ghost" onClick={makeSlideshow} disabled={!images.length}>Render slideshow</button>
@@ -128,7 +128,7 @@ export default function Creator() {
         <h3 style={{ marginBottom: 8 }}><Music2 size={16} style={{ verticalAlign: 'middle' }} /> Audio visualiser video</h3>
         <label className="btn btn-primary" style={{ cursor: 'pointer' }}>
           <Upload size={16} /> Pick audio → render visualiser
-          <input ref={audioRef} type="file" accept="audio/*" hidden onChange={e => e.target.files?.[0] && makeVisualiser(e.target.files[0])} />
+          <input ref={audioRef} type="file" accept="audio/*" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => e.target.files?.[0] && makeVisualiser(e.target.files[0])} />
         </label>
         {vizUrl && (
           <div style={{ marginTop: 10 }}>

@@ -88,7 +88,7 @@ export default function Security() {
           <button className="btn btn-primary" onClick={exportBackup}><Download size={14} /> Export backup</button>
           <label className="btn btn-ghost" style={{ cursor: 'pointer' }}>
             <Upload size={14} /> Import backup
-            <input type="file" accept="application/json" hidden onChange={e => e.target.files?.[0] && importBackup(e.target.files[0])} />
+            <input type="file" accept="application/json" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => e.target.files?.[0] && importBackup(e.target.files[0])} />
           </label>
         </div>
       </div>

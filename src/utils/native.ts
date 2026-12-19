@@ -48,15 +48,21 @@ export function getNative(): PlayoraNativeBridge | null {
 
 export function isNative(): boolean {
   const n = getNative()
-  return !!n && (n.isNative === true || !!n.platform)
+  if (!n) return false
+  // Handle both property and method forms (Android @JavascriptInterface exposes methods)
+  const isNativeVal = typeof n.isNative === 'function' ? (n.isNative as any)() : n.isNative
+  const platformVal = typeof n.platform === 'function' ? (n.platform as any)() : n.platform
+  return !!(isNativeVal === true || isNativeVal === 'true' || platformVal)
 }
 
 export function nativePlatform(): 'android' | 'ios' | 'web' {
   const n = getNative()
   if (!n) return 'web'
-  if (n.platform === 'ios') return 'ios'
-  if (n.platform === 'android') return 'android'
-  return n.isNative ? 'android' : 'web'
+  const platformVal = typeof n.platform === 'function' ? (n.platform as any)() : n.platform
+  if (platformVal === 'ios') return 'ios'
+  if (platformVal === 'android') return 'android'
+  const isNativeVal = typeof n.isNative === 'function' ? (n.isNative as any)() : n.isNative
+  return isNativeVal ? 'android' : 'web'
 }
 
 export function hasNative(fn: keyof PlayoraNativeBridge): boolean {
@@ -89,11 +95,29 @@ function parseList(raw: unknown): NativeMediaItem[] {
 
 export const nativeRequestPermission = (kind: 'audio' | 'video' | 'all' = 'all') => call<boolean>('requestMediaPermission', kind)
 export const nativeQueryMediaStore = async (kind: 'audio' | 'video') => parseList(await call<string | NativeMediaItem[]>('queryMediaStore', kind))
-export const nativePickTree = async () => {
-  const raw = await call<string | { name: string; uri: string } | null>('pickDocumentTree')
-  if (!raw) return null
-  if (typeof raw === 'string') { try { return JSON.parse(raw) } catch { return null } }
-  return raw
+export const nativePickTree = async (): Promise<{ name: string; uri: string } | null> => {
+  const n = getNative()
+  if (!n || typeof n.pickDocumentTree !== 'function') return null
+  return new Promise((resolve) => {
+    (window as any).__playoraTreeResult = (result: any) => {
+      delete (window as any).__playoraTreeResult
+      if (result && result.uri) resolve(result)
+      else resolve(null)
+    }
+    try {
+      n.pickDocumentTree!()
+    } catch {
+      delete (window as any).__playoraTreeResult
+      resolve(null)
+    }
+    // Timeout fallback
+    setTimeout(() => {
+      if ((window as any).__playoraTreeResult) {
+        delete (window as any).__playoraTreeResult
+        resolve(null)
+      }
+    }, 120000)
+  })
 }
 export const nativePickIosDocuments = async () => parseList(await call<string | NativeMediaItem[]>('pickIosDocuments'))
 export const nativeStreamUrl = (uri: string) => call<string>('getMediaStreamUrl', uri)

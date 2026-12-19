@@ -50,11 +50,11 @@ export default function Subtitles() {
         <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
           <label className="btn btn-primary" style={{ cursor: 'pointer' }}>
             <Upload size={16} /> Load primary .srt
-            <input type="file" accept=".srt,.vtt" hidden onChange={e => e.target.files?.[0] && load(e.target.files[0], 'main')} />
+            <input type="file" accept=".srt,.vtt" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => e.target.files?.[0] && load(e.target.files[0], 'main')} />
           </label>
           <label className="btn btn-ghost" style={{ cursor: 'pointer' }}>
             <Upload size={16} /> Load secondary .srt
-            <input type="file" accept=".srt,.vtt" hidden onChange={e => e.target.files?.[0] && load(e.target.files[0], 'second')} />
+            <input type="file" accept=".srt,.vtt" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => e.target.files?.[0] && load(e.target.files[0], 'second')} />
           </label>
           <button className="btn btn-ghost" onClick={() => setDual(d => !d)}>
             <Languages size={16} /> Dual: {dual ? 'On' : 'Off'}
