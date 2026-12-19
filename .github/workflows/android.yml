@@ -22,6 +22,22 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Build web app
+        run: |
+          npm ci
+          npm run build
+
+      - name: Copy web build into Android assets
+        run: |
+          rm -rf android/app/src/main/assets/*
+          cp -r dist/* android/app/src/main/assets/
+
       - name: Locate Android SDK
         run: |
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
