@@ -1,12 +1,35 @@
-# PLAYORA Android shell (reference source)
+# PLAYORA native notes
 
-This folder is a **reference** Android shell for the PLAYORA web app. It shows how the `PlayoraNative` bridge in `NATIVE_BRIDGE.md` is implemented with real Android APIs:
+## Android
 
-- `PlayoraBridge.kt`: MediaStore query, runtime media permission request, SAF tree picker, widget updates, driving mode, cast and network-scan hooks.
-- `MainActivity.kt`: WebView that serves the PLAYORA web build from `assets/www` and adds the bridge.
-- `PlayoraWidgetProvider.kt` + `res/layout/widget_music.xml` + `res/xml/widget_info.xml`: home-screen music widget (artwork, title, artist, play/pause, previous/next).
-- `AndroidManifest.xml`: permissions and declarations.
+The complete Android project is in `android/` at the repository root.
+It wraps the built web app (`dist/` copied to `android/app/src/main/assets/`)
+in a WebView so the whole PLAYORA app runs offline in the APK.
 
-**It has not been built or tested in the Freebuff workspace** because no Android SDK, Gradle or device is available there. To build it, open the folder in Android Studio, copy the Vite build output (`dist/`) to `app/src/main/assets/www/`, add the Gradle wrapper, and run `./gradlew assembleDebug`.
+### Build the APK in Android Studio
 
-The widget buttons send broadcasts to `PlayoraWidgetProvider`, which starts `MainActivity` with an intent action. The WebView forwards that action to the page as a `window` event (`playora-widget`) that the web app can handle with Media Session / store actions.
+1. Open the `android/` folder in Android Studio.
+2. Let Gradle sync.
+3. Choose Build > Build Bundle(s) / APK(s) > Build APK(s).
+
+### Build from the command line
+
+```
+cd android
+./gradlew assembleDebug
+```
+
+The APK is at `android/app/build/outputs/apk/debug/app-debug.apk`.
+
+### Automatic build (GitHub Actions)
+
+Pushing to `main` or a `freebuff/*` branch runs `.github/workflows/android.yml`,
+which builds a debug APK and uploads it as an artifact named `playora-debug-apk`.
+Open the Actions run and download the artifact to get the APK.
+
+### Notes
+
+- Microphone, camera and storage permissions are requested at runtime.
+- The WebView loads `file:///android_asset/index.html`.
+- To update the web app inside the APK, run `npm run build`, then copy `dist/*`
+  into `android/app/src/main/assets/` before building.
