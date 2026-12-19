@@ -8,7 +8,8 @@ import { hasNative, nativeCast } from '../utils/native'
 import {
   X, Play, Pause, Maximize, Minimize, Lock, Unlock, Settings as Gear, RotateCcw, Subtitles as SubIcon,
   AudioLines, CheckCircle2, Circle, BookmarkPlus, Bookmark, SkipForward, SkipBack, Cast, ListVideo, Camera,
-  PictureInPicture2, Layers,
+  PictureInPicture2, Layers, Moon, Repeat, SlidersHorizontal, FlipHorizontal, Smartphone,
+  VolumeX, Volume2, Headphones, Gauge, Rewind, FastForward, Monitor, AlignLeft, Info,
 } from 'lucide-react'
 
 type Cue = { start: number; end: number; text: string }
@@ -69,6 +70,12 @@ export default function VideoPlayerPage() {
   const hideTimer = useRef<any>(null)
   const lastSaveRef = useRef(0)
   const touchStart = useRef<{ x: number; y: number } | null>(null)
+  const normalSpeedRef = useRef(1)
+  const pressRegionRef = useRef<'left' | 'center' | 'right'>('center')
+  const holdTimerRef = useRef<any>(null)
+  const isHoldingRef = useRef(false)
+  const pendingSingleRef = useRef<any>(null)
+  const lastTapRef = useRef<{ time: number; region: 'left' | 'center' | 'right' } | null>(null)
 
   const bookmarks = useMemo(() => allBookmarks.filter(b => b.videoId === id).sort((a, b) => a.time - b.time), [allBookmarks, id])
   const series = useMemo(() => (video ? seriesInfoOf(video) : null), [video?.id, video?.name])
@@ -191,7 +198,7 @@ export default function VideoPlayerPage() {
     return () => window.clearTimeout(t)
   }, [nextUp, countdown])
 
-  useEffect(() => { if (vref.current) vref.current.playbackRate = speed }, [speed])
+  useEffect(() => { if (vref.current) vref.current.playbackRate = speed; normalSpeedRef.current = speed }, [speed])
 
   if (!video) {
     return <div className="empty"><h3>Video not found</h3><button className="btn btn-primary" onClick={() => navigate('/videos')}>Back</button></div>
@@ -362,29 +369,73 @@ export default function VideoPlayerPage() {
     hideTimer.current = setTimeout(() => { if (!vref.current?.paused) setShowControls(false) }, 3000)
   }
 
+  const regionOf = (x: number) => {
+    const w = window.innerWidth
+    if (x < w / 3) return 'left'
+    if (x > (2 * w) / 3) return 'right'
+    return 'center'
+  }
+
   const onTouchStart = (e: React.TouchEvent) => {
     const t = e.touches[0]
     touchStart.current = { x: t.clientX, y: t.clientY }
+    pressRegionRef.current = regionOf(t.clientX)
+    isHoldingRef.current = false
+    if (holdTimerRef.current) clearTimeout(holdTimerRef.current)
+    holdTimerRef.current = setTimeout(() => {
+      isHoldingRef.current = true
+      // hold to play at 2x
+      if (vref.current) vref.current.playbackRate = 2
+      setSpeed(2)
+    }, 400)
   }
   const onTouchEnd = (e: React.TouchEvent) => {
+    if (holdTimerRef.current) { clearTimeout(holdTimerRef.current); holdTimerRef.current = null }
     if (!touchStart.current) return
     const t = e.changedTouches[0]
     const dx = t.clientX - touchStart.current.x
     const dy = t.clientY - touchStart.current.y
-    const w = window.innerWidth
-    if (useStore.getState().settings.gestures.swipeSeek && Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) seek(dx > 0 ? 10 : -10)
-    else if (Math.abs(dy) > 40 && Math.abs(dy) > Math.abs(dx)) {
-      // vertical gesture: left half brightness, right half volume
-      const delta = -dy / 200
-      if (touchStart.current.x < w / 2) {
-        const vc = useStore.getState().settings.videoColour
-        const nb = Math.max(0.3, Math.min(1.8, vc.brightness + delta))
-        useStore.getState().setSettings({ videoColour: { ...vc, brightness: nb } })
-      } else {
-        setVol(v => Math.max(0, Math.min(1, v + delta)))
-      }
-    }
+    const region = pressRegionRef.current
+    const wasHolding = isHoldingRef.current
+    isHoldingRef.current = false
     touchStart.current = null
+    if (wasHolding) {
+      // restore previous speed
+      const prev = normalSpeedRef.current
+      setSpeed(prev)
+      if (vref.current) vref.current.playbackRate = prev
+      return
+    }
+    // ignore swipes for tap detection
+    if (Math.abs(dx) > 12 || Math.abs(dy) > 12) {
+      if (useStore.getState().settings.gestures?.swipeSeek && Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) seek(dx > 0 ? 10 : -10)
+      return
+    }
+    // tap / double-tap detection
+    const now = Date.now()
+    const prev = lastTapRef.current
+    if (prev && now - prev.time < 300 && prev.region === region) {
+      // double tap
+      lastTapRef.current = null
+      if (pendingSingleRef.current) { clearTimeout(pendingSingleRef.current); pendingSingleRef.current = null }
+      if (locked) return
+      if (region === 'center') togglePlay()
+      else if (region === 'left') seek(-10)
+      else seek(10)
+      return
+    }
+    lastTapRef.current = { time: now, region }
+    if (pendingSingleRef.current) clearTimeout(pendingSingleRef.current)
+    pendingSingleRef.current = setTimeout(() => {
+      // single tap: show/hide controls only (never pause)
+      setShowControls(s => {
+        const next = !s
+        if (next) setTimeout(resetHide, 0)
+        else if (hideTimer.current) clearTimeout(hideTimer.current)
+        return next
+      })
+      pendingSingleRef.current = null
+    }, 300)
   }
 
   const handleSubtitleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -426,15 +477,21 @@ export default function VideoPlayerPage() {
 
   const lightBtn: React.CSSProperties = { color: 'white' }
 
+  const FeatureBtn = ({ icon: Icon, label, onClick, active }: { icon: any; label: string; onClick: () => void; active?: boolean }) => (
+    <button onClick={(e) => { e.stopPropagation(); onClick() }} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, color: '#fff', background: active ? 'rgba(124,58,237,.55)' : 'rgba(255,255,255,.12)', border: 'none', borderRadius: 999, padding: '8px 4px', minWidth: 56, cursor: 'pointer' }}>
+      <span style={{ width: 34, height: 34, borderRadius: '50%', display: 'grid', placeItems: 'center', background: active ? 'var(--accent)' : 'rgba(0,0,0,.45)' }}><Icon size={16} /></span>
+      <span style={{ fontSize: 10, lineHeight: 1.1, textAlign: 'center' }}>{label}</span>
+    </button>
+  )
+
   return (
     <div style={{ background: '#000', minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
       <div
         className="video-player-wrap"
-        style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative', filter: `brightness(${nightMode ? Math.max(0.4, vc.brightness * 0.6) : vc.brightness}) contrast(${vc.contrast}) saturate(${vc.saturation}) hue-rotate(${vc.hue}deg)`, background: cinema ? '#000' : undefined, padding: cinema ? '24px 0' : undefined }}
+        style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative', filter: `brightness(${nightMode ? Math.max(0.4, vc.brightness * 0.6) : vc.brightness}) contrast(${vc.contrast}) saturate(${vc.saturation}) hue-rotate(${vc.hue}deg)`, background: cinema ? '#000' : undefined, padding: cinema ? '24px 0' : undefined, touchAction: 'none' }}
         onMouseMove={resetHide}
         onTouchStart={onTouchStart}
         onTouchEnd={onTouchEnd}
-        onClick={() => { if (!locked) { togglePlay(); resetHide() } else resetHide() }}
       >
         <video ref={vref} playsInline muted={muted} style={{ width: '100%', maxHeight: cinema ? '68vh' : '80vh', objectFit: aspect === 'fill' ? 'fill' : aspect, transform: mirror ? 'scaleX(-1)' : undefined }} />
         {subtitleText && (
@@ -472,33 +529,35 @@ export default function VideoPlayerPage() {
         )}
         {showControls && (
           <>
+            <div style={{ position: 'absolute', top: 0, left: 0, right: 0, padding: '10px 14px', background: 'linear-gradient(rgba(0,0,0,.75), transparent)', zIndex: 6, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }} onClick={e => e.stopPropagation()}>
+              <span style={{ color: '#fff', fontWeight: 600, fontSize: 14, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '85%' }}>{video.name}</span>
+              <button className="btn-icon" onClick={close} style={{ color: '#fff' }} aria-label="Close player"><X size={18} /></button>
+            </div>
             {showFeatures && (
-              <div style={{ position: 'absolute', left: 0, right: 0, bottom: 70, background: 'rgba(0,0,0,.75)', padding: 10, zIndex: 5, maxHeight: '40vh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={() => setNightMode(n => !n)}>{nightMode ? 'Night ON' : 'Night Mode'}</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={markA}>A-B: mark A</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={markB}>A-B: mark B</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={clearAB}>A-B: clear</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={floatPlayer}>Pop-up Play</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={() => { ensureAudioGraph(); setShowEq(e => !e) }}>Equalizer</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={() => setMirror(m => !m)}>{mirror ? 'Unmirror' : 'Mirror'}</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={toggleOrientation}>Orientation</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={toggleMute}>{muted ? 'Unmute' : 'Mute'}</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={toggleBgPlay}>{bgPlay ? 'BG Play ON' : 'Background Play'}</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={() => setSpeed(s => s === 2 ? 0.5 : Math.round((s + 0.25) * 100) / 100)}>{speed}x Speed</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={() => chooseSubtitle(activeSub ? '' : (subtitleOptions[0]?.url || ''))}>{activeSub ? 'CC: On' : 'CC: Off'}</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={() => { if (audioTracks.length > 1) chooseAudio((activeAudio + 1) % audioTracks.length) }}>Audio Track</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={() => setLocked(l => !l)}>{locked ? 'Unlock' : 'Screen Lock'}</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={captureFrame}>Screenshot</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={toggleFullscreen}>{fullscreen ? 'Exit FS' : 'Fullscreen'}</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={() => seek(-10)}>Seek -10</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={() => seek(10)}>Seek +10</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={() => { const target = prevEp || videos[Math.max(0, videos.findIndex(v => v.id === video.id) - 1)]; if (target) goToVideo(target.id) }}>Prev Video</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={() => { const target = nextEp || videos[Math.min(videos.length - 1, videos.findIndex(v => v.id === video.id) + 1)]; if (target) goToVideo(target.id) }}>Next Video</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={cycleAspect}>Aspect: {aspect}</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={() => useStore.getState().setSettings({ subtitleOffset: (useStore.getState().settings.subtitleOffset || 0) + 0.5 })}>Sub Sync +</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={() => setShowInfo(true)}>Video Info</button>
-                  <button className="btn btn-ghost" style={{ color: '#fff', fontSize: 11, padding: 6 }} onClick={() => setShowSettings(s => !s)}>Settings panel</button>
+              <div style={{ position: 'absolute', left: 0, right: 0, bottom: 70, background: 'rgba(0,0,0,.78)', padding: 10, zIndex: 5, maxHeight: '42vh', overflowY: 'auto', backdropFilter: 'blur(6px)' }} onClick={e => e.stopPropagation()}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 8 }}>
+                  <FeatureBtn icon={Moon} label={nightMode ? 'Night ON' : 'Night Mode'} onClick={() => setNightMode(n => !n)} active={nightMode} />
+                  <FeatureBtn icon={Repeat} label="A-B Repeat" onClick={() => { if (abA === null) markA(); else if (abB === null) markB(); else clearAB() }} active={abA !== null} />
+                  <FeatureBtn icon={Layers} label="Pop-up Play" onClick={floatPlayer} />
+                  <FeatureBtn icon={SlidersHorizontal} label="Equalizer" onClick={() => { ensureAudioGraph(); setShowEq(e => !e) }} active={showEq} />
+                  <FeatureBtn icon={FlipHorizontal} label={mirror ? 'Unmirror' : 'Mirror'} onClick={() => setMirror(m => !m)} active={mirror} />
+                  <FeatureBtn icon={Smartphone} label="Landscape" onClick={toggleOrientation} />
+                  <FeatureBtn icon={muted ? VolumeX : Volume2} label={muted ? 'Unmute' : 'Mute'} onClick={toggleMute} active={muted} />
+                  <FeatureBtn icon={Headphones} label={bgPlay ? 'BG Play ON' : 'Background Play'} onClick={toggleBgPlay} active={bgPlay} />
+                  <FeatureBtn icon={Gauge} label={speed + 'x Speed'} onClick={() => setSpeed(s => s === 2 ? 0.5 : Math.round((s + 0.25) * 100) / 100)} />
+                  <FeatureBtn icon={SubIcon} label={activeSub ? 'CC: On' : 'CC: Off'} onClick={() => chooseSubtitle(activeSub ? '' : (subtitleOptions[0]?.url || ''))} active={!!activeSub} />
+                  <FeatureBtn icon={AudioLines} label="Audio Track" onClick={() => { if (audioTracks.length > 1) chooseAudio((activeAudio + 1) % audioTracks.length) }} />
+                  <FeatureBtn icon={locked ? Unlock : Lock} label={locked ? 'Unlock' : 'Screen Lock'} onClick={() => setLocked(l => !l)} active={locked} />
+                  <FeatureBtn icon={Camera} label="Screenshot" onClick={captureFrame} />
+                  <FeatureBtn icon={fullscreen ? Minimize : Maximize} label={fullscreen ? 'Exit FS' : 'Fullscreen'} onClick={toggleFullscreen} active={fullscreen} />
+                  <FeatureBtn icon={Rewind} label="Seek -10" onClick={() => seek(-10)} />
+                  <FeatureBtn icon={FastForward} label="Seek +10" onClick={() => seek(10)} />
+                  <FeatureBtn icon={SkipBack} label="Prev Video" onClick={() => { const target = prevEp || videos[Math.max(0, videos.findIndex(v => v.id === video.id) - 1)]; if (target) goToVideo(target.id) }} />
+                  <FeatureBtn icon={SkipForward} label="Next Video" onClick={() => { const target = nextEp || videos[Math.min(videos.length - 1, videos.findIndex(v => v.id === video.id) + 1)]; if (target) goToVideo(target.id) }} />
+                  <FeatureBtn icon={Monitor} label={'Aspect: ' + aspect} onClick={cycleAspect} />
+                  <FeatureBtn icon={AlignLeft} label="Sub Sync +" onClick={() => useStore.getState().setSettings({ subtitleOffset: (useStore.getState().settings.subtitleOffset || 0) + 0.5 })} />
+                  <FeatureBtn icon={Info} label="Video Info" onClick={() => setShowInfo(true)} />
+                  <FeatureBtn icon={Gear} label="Settings" onClick={() => setShowSettings(s => !s)} />
                 </div>
                 {showEq && (
                   <div style={{ marginTop: 8, padding: 8, background: 'rgba(0,0,0,.5)', borderRadius: 8 }}>
@@ -517,10 +576,14 @@ export default function VideoPlayerPage() {
               <button className="btn-icon" onClick={togglePlay} style={lightBtn} aria-label="Play or pause">
                 {playing ? <Pause /> : <Play />}
               </button>
-              <span style={{ color: 'white', fontSize: 12 }}>{formatTime(position)} / {formatTime(duration)}</span>
-              <input className="range" type="range" min={0} max={duration || 0} step={0.5} value={position} aria-label="Seek"
-                onChange={e => { if (vref.current) vref.current.currentTime = +e.target.value }} style={{ flex: 1 }} />
-              <button className="btn-icon" onClick={() => setShowFeatures(s => !s)} style={lightBtn} title="Features" aria-label="Features"><Gear /></button>
+              <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                <span style={{ color: '#fff', fontSize: 12, minWidth: 40 }}>{formatTime(position)}</span>
+                <input className="range" type="range" min={0} max={duration || 0} step={0.1} value={position} aria-label="Seek"
+                  onChange={e => { if (vref.current) vref.current.currentTime = +e.target.value }}
+                  style={{ flex: 1, background: `linear-gradient(to right, var(--accent) 0%, var(--accent) ${duration > 0 ? (position / duration) * 100 : 0}%, rgba(255,255,255,.22) ${duration > 0 ? (position / duration) * 100 : 0}%, rgba(255,255,255,.22) 100%)` }} />
+                <span style={{ color: '#fff', fontSize: 12, minWidth: 40, textAlign: 'right' }}>{formatTime(duration)}</span>
+              </div>
+              <button className="btn-icon" onClick={() => setShowFeatures(s => !s)} style={lightBtn} title="Shortcuts" aria-label="Shortcuts"><Gear /></button>
               <button className="btn-icon" onClick={togglePip} style={lightBtn} title="Picture in picture" aria-label="Picture in picture"><PictureInPicture2 size={18} /></button>
               <button className="btn-icon" onClick={floatPlayer} style={lightBtn} title="Float this video over other PLAYORA pages" aria-label="Float video"><Layers size={18} /></button>
               {castSupported && <button className="btn-icon" onClick={startCast} style={lightBtn} title="Cast to a device" aria-label="Cast"><Cast size={18} /></button>}

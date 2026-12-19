@@ -56,6 +56,7 @@ export default function Videos() {
   const [sort, setSort] = useState<'name' | 'date' | 'duration' | 'size'>('name')
   const [toAdd, setToAdd] = useState('')
   const [scanToast, setScanToast] = useState('')
+  const [scanning, setScanning] = useState(false)
   const flashScan = (m: string) => { setScanToast(m); window.setTimeout(() => setScanToast(''), 3000) }
 
   const inWatchlist = (id: string) => watchlist.some(w => w.videoId === id)
@@ -134,8 +135,8 @@ export default function Videos() {
           <Upload size={16} /> Add videos
         </button>
         {nativeMediaSupported() && (
-          <button className="btn btn-ghost" onClick={async () => { try { const m = await importNativeMedia('video'); flashScan(m) } catch (e: any) { flashScan(e?.message || 'Scan failed') } }} title="Scan device media library">
-            <RefreshCw size={16} /> Rescan device
+          <button className="btn btn-ghost" disabled={scanning} onClick={async () => { setScanning(true); try { const m = await importNativeMedia('video'); flashScan(m) } catch (e: any) { flashScan(e?.message || 'Scan failed') } finally { setScanning(false) } }} title="Scan device media library">
+            <RefreshCw size={16} /> {scanning ? 'Scanning…' : 'Rescan device'}
           </button>
         )}
         <input ref={fileRef} type="file" multiple accept="video/*,.srt,.vtt" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => { pickFiles(e.target.files); e.target.value = '' }} />

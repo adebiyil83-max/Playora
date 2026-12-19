@@ -9,6 +9,7 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CountDownLatch;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.webkit.JavascriptInterface;
@@ -29,11 +30,11 @@ import androidx.core.content.ContextCompat;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -61,8 +62,12 @@ public class MainActivity extends AppCompatActivity {
                 }
             });
 
+    private CountDownLatch pendingPermLatch = null;
+
     private final ActivityResultLauncher<String[]> permissionLauncher =
-            registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), result -> { });
+            registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), result -> {
+                if (pendingPermLatch != null) pendingPermLatch.countDown();
+            });
 
     private String pendingTreeUri;
     private String pendingTreeName;
@@ -127,7 +132,6 @@ public class MainActivity extends AppCompatActivity {
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
 
-        // Add native bridge
         webView.addJavascriptInterface(new PlayoraBridge(), "PlayoraNative");
 
         webView.setWebViewClient(new WebViewClient() {
@@ -158,7 +162,6 @@ public class MainActivity extends AppCompatActivity {
                 try {
                     filePicker.launch(Intent.createChooser(intent, "Choose file"));
                 } catch (Exception e) {
-                    // Fallback
                     Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
                     fallback.addCategory(Intent.CATEGORY_OPENABLE);
                     fallback.setType("*/*");
@@ -185,6 +188,34 @@ public class MainActivity extends AppCompatActivity {
         return name;
     }
 
+    private List<String> volumes() {
+        List<String> out = new ArrayList<>();
+        try {
+            for (String v : MediaStore.getExternalVolumeNames(this)) out.add(v);
+        } catch (Exception e) { }
+        if (out.isEmpty()) out.add("external");
+        return out;
+    }
+
+    private List<String> permsFor(String kind) {
+        List<String> perms = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= 33) {
+            if ("audio".equals(kind) || "all".equals(kind)) perms.add("android.permission.READ_MEDIA_AUDIO");
+            if ("video".equals(kind) || "all".equals(kind)) perms.add("android.permission.READ_MEDIA_VIDEO");
+            if ("all".equals(kind)) perms.add("android.permission.READ_MEDIA_IMAGES");
+        } else {
+            perms.add("android.permission.READ_EXTERNAL_STORAGE");
+        }
+        return perms;
+    }
+
+    private boolean allGranted(List<String> perms) {
+        for (String p : perms) {
+            if (ContextCompat.checkSelfPermission(this, p) != PackageManager.PERMISSION_GRANTED) return false;
+        }
+        return true;
+    }
+
     public class PlayoraBridge {
         @JavascriptInterface
         public boolean isNative() { return true; }
@@ -194,81 +225,172 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public boolean requestMediaPermission(String kind) {
-            // Permissions already requested at launch; check if granted
-            if (Build.VERSION.SDK_INT >= 33) {
-                if ("audio".equals(kind)) {
-                    return ContextCompat.checkSelfPermission(MainActivity.this, "android.permission.READ_MEDIA_AUDIO") == PackageManager.PERMISSION_GRANTED;
-                }
-                if ("video".equals(kind)) {
-                    return ContextCompat.checkSelfPermission(MainActivity.this, "android.permission.READ_MEDIA_VIDEO") == PackageManager.PERMISSION_GRANTED;
-                }
-                return ContextCompat.checkSelfPermission(MainActivity.this, "android.permission.READ_MEDIA_AUDIO") == PackageManager.PERMISSION_GRANTED
-                        && ContextCompat.checkSelfPermission(MainActivity.this, "android.permission.READ_MEDIA_VIDEO") == PackageManager.PERMISSION_GRANTED;
-            } else {
-                return ContextCompat.checkSelfPermission(MainActivity.this, "android.permission.READ_EXTERNAL_STORAGE") == PackageManager.PERMISSION_GRANTED;
-            }
+            List<String> perms = permsFor(kind);
+            if (allGranted(perms)) return true;
+            pendingPermLatch = new CountDownLatch(1);
+            try {
+                runOnUiThread(() -> permissionLauncher.launch(perms.toArray(new String[0])));
+                pendingPermLatch.await(20, TimeUnit.SECONDS);
+            } catch (Exception e) { }
+            finally { pendingPermLatch = null; }
+            return allGranted(perms);
         }
 
         @JavascriptInterface
         public String queryMediaStore(String kind) {
             JSONArray arr = new JSONArray();
+            Set<String> seen = new HashSet<>();
             try {
-                Uri collection;
-                String[] projection;
-                String selection;
-                if ("audio".equals(kind)) {
-                    collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
-                    projection = new String[]{ MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.ALBUM_ID, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.SIZE, MediaStore.Audio.Media.DATE_MODIFIED };
-                    selection = MediaStore.Audio.Media.IS_MUSIC + " != 0";
-                } else {
-                    collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
-                    projection = new String[]{ MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.TITLE, MediaStore.Video.Media.DURATION, MediaStore.Video.Media.SIZE, MediaStore.Video.Media.DATE_MODIFIED, MediaStore.Video.Media.WIDTH, MediaStore.Video.Media.HEIGHT };
-                    selection = null;
-                }
-                Cursor cursor = getContentResolver().query(collection, projection, selection, null, null);
-                if (cursor != null) {
-                    while (cursor.moveToNext()) {
-                        JSONObject obj = new JSONObject();
-                        int idIdx = cursor.getColumnIndex(MediaStore.MediaColumns._ID);
-                        long id = cursor.getLong(idIdx);
-                        Uri contentUri = Uri.withAppendedPath(collection, String.valueOf(id));
-                        obj.put("id", String.valueOf(id));
-                        obj.put("uri", contentUri.toString());
-                        int nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME);
-                        obj.put("name", nameIdx >= 0 ? cursor.getString(nameIdx) : "");
-                        if ("audio".equals(kind)) {
-                            int titleIdx = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE);
-                            int artistIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST);
-                            int albumIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM);
-                            int albumIdIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID);
-                            int durIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION);
-                            int sizeIdx = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE);
-                            int modIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED);
-                            if (titleIdx >= 0) obj.put("title", cursor.getString(titleIdx));
-                            if (artistIdx >= 0) obj.put("artist", cursor.getString(artistIdx));
-                            if (albumIdx >= 0) obj.put("album", cursor.getString(albumIdx));
-                            if (albumIdIdx >= 0) obj.put("albumId", cursor.getLong(albumIdIdx));
-                            if (durIdx >= 0) obj.put("duration", cursor.getLong(durIdx) / 1000.0);
-                            if (sizeIdx >= 0) obj.put("size", cursor.getLong(sizeIdx));
-                            if (modIdx >= 0) obj.put("lastModified", cursor.getLong(modIdx) * 1000);
-                        } else {
-                            int durIdx = cursor.getColumnIndex(MediaStore.Video.Media.DURATION);
-                            int sizeIdx = cursor.getColumnIndex(MediaStore.Video.Media.SIZE);
-                            int modIdx = cursor.getColumnIndex(MediaStore.Video.Media.DATE_MODIFIED);
-                            int wIdx = cursor.getColumnIndex(MediaStore.Video.Media.WIDTH);
-                            int hIdx = cursor.getColumnIndex(MediaStore.Video.Media.HEIGHT);
-                            if (durIdx >= 0) obj.put("duration", cursor.getLong(durIdx) / 1000.0);
-                            if (sizeIdx >= 0) obj.put("size", cursor.getLong(sizeIdx));
-                            if (modIdx >= 0) obj.put("lastModified", cursor.getLong(modIdx) * 1000);
-                            if (wIdx >= 0) obj.put("width", cursor.getInt(wIdx));
-                            if (hIdx >= 0) obj.put("height", cursor.getInt(hIdx));
-                        }
-                        arr.put(obj);
+                boolean isAudio = "audio".equals(kind);
+                for (String vol : volumes()) {
+                    Uri collection;
+                    String[] projection;
+                    String selection;
+                    String[] selectionArgs = null;
+                    if (isAudio) {
+                        collection = MediaStore.Audio.Media.getContentUri(vol);
+                        projection = new String[]{
+                                MediaStore.Audio.Media._ID,
+                                MediaStore.Audio.Media.DISPLAY_NAME,
+                                MediaStore.Audio.Media.TITLE,
+                                MediaStore.Audio.Media.ARTIST,
+                                MediaStore.Audio.Media.ALBUM,
+                                MediaStore.Audio.Media.ALBUM_ID,
+                                MediaStore.Audio.Media.DURATION,
+                                MediaStore.Audio.Media.SIZE,
+                                MediaStore.Audio.Media.DATE_MODIFIED,
+                                MediaStore.Audio.Media.DATA,
+                                MediaStore.Audio.Media.MIME_TYPE
+                        };
+                        selection = MediaStore.Audio.Media.IS_MUSIC + " != 0";
+                    } else {
+                        collection = MediaStore.Video.Media.getContentUri(vol);
+                        projection = new String[]{
+                                MediaStore.Video.Media._ID,
+                                MediaStore.Video.Media.DISPLAY_NAME,
+                                MediaStore.Video.Media.TITLE,
+                                MediaStore.Video.Media.DURATION,
+                                MediaStore.Video.Media.SIZE,
+                                MediaStore.Video.Media.DATE_MODIFIED,
+                                MediaStore.Video.Media.WIDTH,
+                                MediaStore.Video.Media.HEIGHT,
+                                MediaStore.Video.Media.DATA,
+                                MediaStore.Video.Media.MIME_TYPE
+                        };
+                        selection = null;
                     }
-                    cursor.close();
+
+                    Cursor cursor = getContentResolver().query(collection, projection, selection, selectionArgs, null);
+                    if (cursor != null) {
+                        while (cursor.moveToNext()) {
+                            try {
+                                int idIdx = cursor.getColumnIndex(MediaStore.MediaColumns._ID);
+                                if (idIdx < 0) continue;
+                                long id = cursor.getLong(idIdx);
+                                Uri contentUri = Uri.withAppendedPath(collection, String.valueOf(id));
+                                String uriStr = contentUri.toString();
+                                if (seen.contains(uriStr)) continue;
+                                seen.add(uriStr);
+
+                                JSONObject obj = new JSONObject();
+                                obj.put("id", String.valueOf(id));
+                                obj.put("uri", uriStr);
+
+                                int nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME);
+                                String name = nameIdx >= 0 ? cursor.getString(nameIdx) : "";
+                                obj.put("name", name != null ? name : "");
+
+                                if (isAudio) {
+                                    int titleIdx = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE);
+                                    int artistIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST);
+                                    int albumIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM);
+                                    int albumIdIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID);
+                                    int durIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION);
+                                    int sizeIdx = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE);
+                                    int modIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED);
+                                    int dataIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATA);
+                                    int mimeIdx = cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE);
+                                    if (titleIdx >= 0) obj.put("title", cursor.getString(titleIdx));
+                                    if (artistIdx >= 0) obj.put("artist", cursor.getString(artistIdx));
+                                    if (albumIdx >= 0) obj.put("album", cursor.getString(albumIdx));
+                                    if (albumIdIdx >= 0) obj.put("albumId", cursor.getLong(albumIdIdx));
+                                    if (durIdx >= 0) obj.put("duration", cursor.getLong(durIdx) / 1000.0);
+                                    if (sizeIdx >= 0) obj.put("size", cursor.getLong(sizeIdx));
+                                    if (modIdx >= 0) obj.put("lastModified", cursor.getLong(modIdx) * 1000);
+                                    if (dataIdx >= 0) obj.put("path", cursor.getString(dataIdx));
+                                    if (mimeIdx >= 0) obj.put("mime", cursor.getString(mimeIdx));
+                                } else {
+                                    int durIdx = cursor.getColumnIndex(MediaStore.Video.Media.DURATION);
+                                    int sizeIdx = cursor.getColumnIndex(MediaStore.Video.Media.SIZE);
+                                    int modIdx = cursor.getColumnIndex(MediaStore.Video.Media.DATE_MODIFIED);
+                                    int wIdx = cursor.getColumnIndex(MediaStore.Video.Media.WIDTH);
+                                    int hIdx = cursor.getColumnIndex(MediaStore.Video.Media.HEIGHT);
+                                    int dataIdx = cursor.getColumnIndex(MediaStore.Video.Media.DATA);
+                                    int mimeIdx = cursor.getColumnIndex(MediaStore.Video.Media.MIME_TYPE);
+                                    if (durIdx >= 0) obj.put("duration", cursor.getLong(durIdx) / 1000.0);
+                                    if (sizeIdx >= 0) obj.put("size", cursor.getLong(sizeIdx));
+                                    if (modIdx >= 0) obj.put("lastModified", cursor.getLong(modIdx) * 1000);
+                                    if (wIdx >= 0) obj.put("width", cursor.getInt(wIdx));
+                                    if (hIdx >= 0) obj.put("height", cursor.getInt(hIdx));
+                                    if (dataIdx >= 0) obj.put("path", cursor.getString(dataIdx));
+                                    if (mimeIdx >= 0) obj.put("mime", cursor.getString(mimeIdx));
+                                }
+                                arr.put(obj);
+                            } catch (Exception e) { }
+                        }
+                        cursor.close();
+                    }
+                }
+
+                // Extra fallback for videos: query MediaStore.Files for any video MIME type,
+                // to catch files not indexed in the Video table (e.g. on some SD cards).
+                if (!isAudio) {
+                    for (String vol : volumes()) {
+                        Uri filesUri = MediaStore.Files.getContentUri(vol);
+                        String[] fProj = new String[]{
+                                MediaStore.Files.FileColumns._ID,
+                                MediaStore.Files.FileColumns.DISPLAY_NAME,
+                                MediaStore.Files.FileColumns.SIZE,
+                                MediaStore.Files.FileColumns.DATE_MODIFIED,
+                                MediaStore.Files.FileColumns.DATA,
+                                MediaStore.Files.FileColumns.MIME_TYPE
+                        };
+                        String sel = MediaStore.Files.FileColumns.MIME_TYPE + " LIKE ?";
+                        String[] selArgs = new String[]{"video/%"};
+                        Cursor c = getContentResolver().query(filesUri, fProj, sel, selArgs, null);
+                        if (c != null) {
+                            while (c.moveToNext()) {
+                                try {
+                                    int idIdx = c.getColumnIndex(MediaStore.Files.FileColumns._ID);
+                                    if (idIdx < 0) continue;
+                                    long id = c.getLong(idIdx);
+                                    Uri contentUri = Uri.withAppendedPath(filesUri, String.valueOf(id));
+                                    String uriStr = contentUri.toString();
+                                    if (seen.contains(uriStr)) continue;
+                                    seen.add(uriStr);
+                                    JSONObject obj = new JSONObject();
+                                    obj.put("id", String.valueOf(id));
+                                    obj.put("uri", uriStr);
+                                    int nameIdx = c.getColumnIndex(MediaStore.Files.FileColumns.DISPLAY_NAME);
+                                    String name = nameIdx >= 0 ? c.getString(nameIdx) : "";
+                                    obj.put("name", name != null ? name : "");
+                                    int sizeIdx = c.getColumnIndex(MediaStore.Files.FileColumns.SIZE);
+                                    int modIdx = c.getColumnIndex(MediaStore.Files.FileColumns.DATE_MODIFIED);
+                                    int dataIdx = c.getColumnIndex(MediaStore.Files.FileColumns.DATA);
+                                    int mimeIdx = c.getColumnIndex(MediaStore.Files.FileColumns.MIME_TYPE);
+                                    if (sizeIdx >= 0) obj.put("size", c.getLong(sizeIdx));
+                                    if (modIdx >= 0) obj.put("lastModified", c.getLong(modIdx) * 1000);
+                                    if (dataIdx >= 0) obj.put("path", c.getString(dataIdx));
+                                    if (mimeIdx >= 0) obj.put("mime", c.getString(mimeIdx));
+                                    arr.put(obj);
+                                } catch (Exception e) { }
+                            }
+                            c.close();
+                        }
+                    }
                 }
             } catch (Exception e) {
-                // Return empty array on error
+                // Return whatever collected
             }
             return arr.toString();
         }
@@ -293,7 +415,6 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public String getMediaStreamUrl(String uri) {
-            // Return the URI as-is; WebView can play content:// URIs
             return uri;
         }
     }
