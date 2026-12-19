@@ -61,12 +61,14 @@ jobs:
             const fs = require('fs');
             let log = '';
             try { log = fs.readFileSync('android/build.log','utf8'); } catch (e) { log = 'no build.log: ' + e; }
-            const tail = log.split('\n').slice(-80).join('\n');
+            const lines = log.split('\n');
+            const errLines = lines.filter(l => /error|exception|caused by|cannot|undefined/i.test(l)).slice(-60).join('\n');
+            const tail = lines.slice(-120).join('\n');
             await github.rest.issues.create({
               owner: context.repo.owner,
               repo: context.repo.repo,
               title: 'Android build failure',
-              body: '```\n' + tail + '\n```'
+              body: '### Error lines\n```\n' + errLines + '\n```\n### Tail\n```\n' + tail + '\n```'
             });
 
       - name: Upload APK artifact

@@ -77,7 +77,7 @@ public class MainActivity extends AppCompatActivity {
                         pendingTreeName = queryDisplayName(uri);
                     }
                 }
-                if (pendingTreeCallback != null) {
+                if (pendingTreeCallback) {
                     final String name = pendingTreeName != null ? pendingTreeName : "Folder";
                     final String uri = pendingTreeUri != null ? pendingTreeUri : "";
                     runOnUiThread(() -> {
@@ -88,7 +88,7 @@ public class MainActivity extends AppCompatActivity {
                             webView.evaluateJavascript("window.__playoraTreeResult && window.__playoraTreeResult(" + obj.toString() + ")", null);
                         } catch (Exception e) { }
                     });
-                    pendingTreeCallback = null;
+                    pendingTreeCallback = false;
                 }
             });
 
