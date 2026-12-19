@@ -21,26 +21,29 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Show Android SDK
+      - name: Locate Android SDK
         run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
-          ls "$ANDROID_HOME" 2>/dev/null || true
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "SDK=$SDK"
+          echo "sdk.dir=$SDK" > android/local.properties
+          test -n "$SDK" && test -d "$SDK"
 
       - name: Make gradlew executable
         run: chmod +x android/gradlew
 
       - name: Build debug APK
         working-directory: android
-        run: ./gradlew assembleDebug --no-daemon
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Upload APK artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: playora-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
 
       - name: Publish APK to GitHub Release
+        if: success()
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-debug
