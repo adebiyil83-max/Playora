@@ -49,6 +49,7 @@ import Personalise from './pages/Personalise'
 import QuickControl from './components/QuickControl'
 import DeviceScanner from './components/DeviceScanner'
 import DeviceOnboarding from './components/DeviceOnboarding'
+import MediaAutoScanner from './components/MediaAutoScanner'
 import Scheduler from './components/Scheduler'
 import FloatingVideo from './components/FloatingVideo'
 import { ensureDefaultProfile } from './utils/userProfiles'
@@ -147,6 +148,7 @@ export default function App() {
             <AudioEngine />
             <DeviceScanner />
             <DeviceOnboarding />
+            <MediaAutoScanner />
             <QuickControl />
             <Scheduler />
             <FloatingVideo />

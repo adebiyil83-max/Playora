@@ -3,6 +3,7 @@
 import { useStore } from '../store'
 import { uid } from './format'
 import { hasNative, nativeQueryMediaStore, nativeRequestPermission, nativeStreamUrl, type NativeMediaItem } from './native'
+import { probeAudio, probeVideo } from './device'
 import type { DeviceRoot, Track, VideoItem } from '../types'
 
 export const NATIVE_ROOT_ID = 'native-media'
@@ -63,18 +64,21 @@ export async function importNativeMedia(kind: 'audio' | 'video' | 'all' = 'all')
     let url = item.uri
     const stream = await nativeStreamUrl(item.uri)
     if (stream) url = stream
+    const albumArt = item.albumId ? ('content://media/external/audio/albumart/' + item.albumId) : null
     if (k === 'audio') {
       if (existingTracks.has(fid)) continue
       const p = parseName(fileName)
+      let dur = typeof item.duration === 'number' ? item.duration : 0
+      if (!dur) { try { dur = await probeAudio(url) } catch {} }
       newTracks.push({
         id: uid(),
         name: item.title || p.name,
         artist: item.artist || p.artist,
         album: item.album || 'Unknown Album',
         genre: 'Unknown',
-        duration: typeof item.duration === 'number' ? item.duration : 0,
+        duration: dur,
         url,
-        cover: null,
+        cover: albumArt,
         addedAt: now,
         lastPlayedAt: null,
         playCount: 0,
@@ -92,12 +96,23 @@ export async function importNativeMedia(kind: 'audio' | 'video' | 'all' = 'all')
     } else {
       if (existingVideos.has(fid)) continue
       const folder = item.path && item.path.includes('/') ? item.path.slice(item.path.lastIndexOf('/', (item.path.lastIndexOf('/') - 1) >= 0 ? item.path.lastIndexOf('/') - 1 : 0) + 1, item.path.lastIndexOf('/')) || 'Device media' : 'Device media'
+      let vDur = typeof item.duration === 'number' ? item.duration : 0
+      let vThumb: string | null = null
+      let vW = 0, vH = 0
+      try {
+        const info = await probeVideo(url)
+        if (info.duration > 0) vDur = info.duration
+        if (info.thumb) vThumb = info.thumb
+        if (info.width > 0) { vW = info.width; vH = info.height }
+      } catch {}
       newVideos.push({
         id: uid(),
         name: item.title || fileName.replace(/\.[^.]+$/, ''),
-        duration: typeof item.duration === 'number' ? item.duration : 0,
+        duration: vDur,
         url,
-        thumbnail: null,
+        thumbnail: vThumb,
+        width: vW || undefined,
+        height: vH || undefined,
         folder,
         addedAt: now,
         lastWatchedAt: null,

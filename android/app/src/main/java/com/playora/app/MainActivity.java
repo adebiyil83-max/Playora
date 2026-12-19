@@ -218,7 +218,7 @@ public class MainActivity extends AppCompatActivity {
                 String selection;
                 if ("audio".equals(kind)) {
                     collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
-                    projection = new String[]{ MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.SIZE, MediaStore.Audio.Media.DATE_MODIFIED };
+                    projection = new String[]{ MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.ALBUM_ID, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.SIZE, MediaStore.Audio.Media.DATE_MODIFIED };
                     selection = MediaStore.Audio.Media.IS_MUSIC + " != 0";
                 } else {
                     collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
@@ -240,12 +240,14 @@ public class MainActivity extends AppCompatActivity {
                             int titleIdx = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE);
                             int artistIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST);
                             int albumIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM);
+                            int albumIdIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID);
                             int durIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION);
                             int sizeIdx = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE);
                             int modIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED);
                             if (titleIdx >= 0) obj.put("title", cursor.getString(titleIdx));
                             if (artistIdx >= 0) obj.put("artist", cursor.getString(artistIdx));
                             if (albumIdx >= 0) obj.put("album", cursor.getString(albumIdx));
+                            if (albumIdIdx >= 0) obj.put("albumId", cursor.getLong(albumIdIdx));
                             if (durIdx >= 0) obj.put("duration", cursor.getLong(durIdx) / 1000.0);
                             if (sizeIdx >= 0) obj.put("size", cursor.getLong(sizeIdx));
                             if (modIdx >= 0) obj.put("lastModified", cursor.getLong(modIdx) * 1000);

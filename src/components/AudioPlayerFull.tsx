@@ -29,6 +29,9 @@ export default function AudioPlayerFull({ onClose }: { onClose: () => void }) {
   const tracks = useStore(s => s.tracks)
   const track = tracks.find(t => t.id === currentTrackId) || null
   const settings = useStore(s => s.settings)
+  const playlists = useStore(s => s.playlists)
+  const createPlaylist = useStore(s => s.createPlaylist)
+  const addToPlaylist = useStore(s => s.addToPlaylist)
   const savedQueues = useStore(s => s.savedQueues)
   const togglePlay = useStore(s => s.togglePlay)
   const next = useStore(s => s.next)
@@ -50,7 +53,10 @@ export default function AudioPlayerFull({ onClose }: { onClose: () => void }) {
   const setQueue = useStore(s => s.setQueue)
   const recordSkip = useStore(s => s.recordSkip)
   const pressTimer = useRef<number | null>(null)
-  const [tab, setTab] = useState<'player' | 'queue'>('player')
+  const [tab, setTab] = useState<'player' | 'queue' | 'equalizer' | 'lyrics' | 'playlists'>('player')
+  const [lrc, setLrc] = useState<{ time: number; text: string }[]>([])
+  const [newPlaylistName, setNewPlaylistName] = useState('')
+  const [selectedPlaylist, setSelectedPlaylist] = useState('')
   const [queueName, setQueueName] = useState('')
   const [sortMode, setSortMode] = useState<'title' | 'artist' | 'album' | 'duration' | 'added'>('title')
   const [dragFrom, setDragFrom] = useState<number | null>(null)
@@ -73,11 +79,14 @@ export default function AudioPlayerFull({ onClose }: { onClose: () => void }) {
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" style={{ maxWidth: 460, backgroundImage: settings.playerBackground === 'plain' ? undefined : bg, backgroundSize: 'cover' }} onClick={e => e.stopPropagation()}>
         <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
-          <div className="row" style={{ gap: 6 }}>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
             <button className={'chip' + (tab === 'player' ? ' active' : '')} onClick={() => setTab('player')}>Player</button>
             <button className={'chip' + (tab === 'queue' ? ' active' : '')} onClick={() => setTab('queue')}>
               <ListMusic size={13} style={{ verticalAlign: 'middle' }} /> Queue ({queue.length})
             </button>
+            <button className={'chip' + (tab === 'equalizer' ? ' active' : '')} onClick={() => setTab('equalizer')}>Equalizer</button>
+            <button className={'chip' + (tab === 'lyrics' ? ' active' : '')} onClick={() => setTab('lyrics')}>Lyrics</button>
+            <button className={'chip' + (tab === 'playlists' ? ' active' : '')} onClick={() => setTab('playlists')}>Playlists</button>
           </div>
           <button className="btn-icon" onClick={onClose} aria-label="Close player"><X /></button>
         </div>
@@ -141,6 +150,75 @@ export default function AudioPlayerFull({ onClose }: { onClose: () => void }) {
               </select>
             </div>
           </>
+        )}
+
+        {tab === 'equalizer' && (
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8 }}>Equalizer &amp; audio effects</div>
+            <div className="row" style={{ gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
+              {Object.keys({ Flat: 0, 'Bass Boost': 0, 'Treble Boost': 0, Vocal: 0, Rock: 0, Pop: 0, Jazz: 0, Classical: 0 }).map(p => (
+                <button key={p} className={'chip' + (settings.equalizerPreset === p ? ' active' : '')} onClick={() => setSettings({ equalizerPreset: p })}>{p}</button>
+              ))}
+            </div>
+            <div className="col" style={{ gap: 8, marginBottom: 10 }}>
+              <label style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Bass boost: {settings.bassBoost}</label>
+              <input className="range" type="range" min={0} max={12} step={1} value={settings.bassBoost} onChange={e => setSettings({ bassBoost: +e.target.value })} />
+            </div>
+            <div className="col" style={{ gap: 8 }}>
+              {settings.eqBands.map((g, i) => (
+                <div key={i} className="row" style={{ gap: 8 }}>
+                  <span style={{ fontSize: 11, width: 40 }}>{[32,64,125,250,500,1000,2000,4000,8000,16000][i]}Hz</span>
+                  <input className="range" type="range" min={-12} max={12} step={1} value={g} onChange={e => {
+                    const next = [...settings.eqBands]; next[i] = +e.target.value; setSettings({ eqBands: next, equalizerPreset: 'Flat' })
+                  }} />
+                  <span style={{ fontSize: 11, width: 28 }}>{g}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {tab === 'lyrics' && (
+          <div>
+            <div className="row" style={{ gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
+              <label className="btn btn-ghost" style={{ cursor: 'pointer' }}>
+                Load .lrc
+                <input type="file" accept=".lrc,.txt" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => {
+                  const f = e.target.files?.[0]; if (!f) return
+                  const r = new FileReader(); r.onload = () => {
+                    const lines = String(r.result).split('\n'); const out: { time: number; text: string }[] = []
+                    const re = /\[(\d+):(\d+(?:\.\d+)?)\](.*)/
+                    for (const l of lines) { const m = l.match(re); if (!m) continue; out.push({ time: +m[1]*60 + +m[2], text: m[3].trim() }) }
+                    setLrc(out.sort((a,b) => a.time - b.time))
+                  }; r.readAsText(f); e.target.value = ''
+                }} />
+              </label>
+            </div>
+            <div style={{ maxHeight: 320, overflowY: 'auto', fontSize: 16, lineHeight: 1.6 }}>
+              {lrc.length === 0 ? <div className="empty"><h3>No lyrics loaded</h3><p>Load a .lrc file to see synced lyrics.</p></div> : lrc.map((l, i) => {
+                const active = l.time <= position && (i === lrc.length - 1 || lrc[i+1].time > position)
+                return <div key={i} style={{ padding: '4px 0', color: active ? 'var(--accent)' : 'var(--fg-muted)', fontWeight: active ? 700 : 400 }}>{l.text || '♪'}</div>
+              })}
+            </div>
+          </div>
+        )}
+
+        {tab === 'playlists' && (
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8 }}>Playlist management</div>
+            <div className="row" style={{ gap: 8, marginBottom: 10 }}>
+              <input className="input" placeholder="New playlist name" value={newPlaylistName} onChange={e => setNewPlaylistName(e.target.value)} />
+              <button className="btn btn-primary" onClick={() => { if (newPlaylistName.trim()) { createPlaylist(newPlaylistName.trim()); setNewPlaylistName('') } }}>Create</button>
+            </div>
+            <div className="row" style={{ gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
+              <select className="select" value={selectedPlaylist} onChange={e => setSelectedPlaylist(e.target.value)}>
+                <option value="">Choose playlist…</option>
+                {playlists.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+              <button className="btn btn-ghost" disabled={!selectedPlaylist || !track} onClick={() => { if (selectedPlaylist && track) { addToPlaylist(selectedPlaylist, track.id); flash('Added to playlist') } }}>Add current song</button>
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Playlists: {playlists.length}</div>
+          </div>
         )}
 
         {tab === 'queue' && (

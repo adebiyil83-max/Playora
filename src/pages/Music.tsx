@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useStore } from '../store'
 import { formatTime, formatBytes } from '../utils/format'
 import { addSessionRoot } from '../utils/device'
+import { nativeMediaSupported, importNativeMedia } from '../utils/nativeMedia'
 import type { Track } from '../types'
 import { Heart, Trash2, Upload, Search, Music2, FolderOpen, ArrowLeft, Disc3, User, RefreshCw, Play, Shuffle, ListPlus, AudioLines } from 'lucide-react'
 
@@ -114,6 +115,11 @@ export default function Music() {
         <button className="btn btn-primary" onClick={() => fileRef.current?.click()}>
           <Upload size={16} /> Add music
         </button>
+        {nativeMediaSupported() && (
+          <button className="btn btn-ghost" onClick={async () => { try { const m = await importNativeMedia('audio'); flash(m) } catch (e: any) { flash(e?.message || 'Scan failed') } }} title="Scan device media library">
+            <RefreshCw size={16} /> Rescan device
+          </button>
+        )}
         <input ref={fileRef} type="file" multiple accept="audio/*,.srt,.vtt" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => { pickFiles(e.target.files); e.target.value = '' }} />
       </div>
 

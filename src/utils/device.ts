@@ -151,7 +151,7 @@ async function resolveDir(handle: any, path: string) {
 }
 
 // ---------- metadata probing ----------
-function probeAudio(url: string): Promise<number> {
+export function probeAudio(url: string): Promise<number> {
   return new Promise((res) => {
     let done = false
     const a = new Audio()
@@ -169,7 +169,7 @@ function probeAudio(url: string): Promise<number> {
   })
 }
 
-function probeVideo(url: string): Promise<{ duration: number; width: number; height: number; thumb: string | null }> {
+export function probeVideo(url: string): Promise<{ duration: number; width: number; height: number; thumb: string | null }> {
   return new Promise((res) => {
     const v = document.createElement('video')
     v.preload = 'metadata'

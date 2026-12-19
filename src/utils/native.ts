@@ -10,6 +10,7 @@ export interface NativeMediaItem {
   uri: string
   artist?: string
   album?: string
+  albumId?: number
   title?: string
   duration?: number
   size?: number

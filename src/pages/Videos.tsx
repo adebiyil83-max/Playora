@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useStore } from '../store'
 import { formatTime, formatBytes } from '../utils/format'
 import { addSessionRoot } from '../utils/device'
+import { nativeMediaSupported, importNativeMedia } from '../utils/nativeMedia'
 import { buildSeries, episodeLabel, isMovie, nextEpisode, seriesInfoOf } from '../utils/videoOrg'
 import type { VideoItem } from '../types'
 import {
@@ -54,6 +55,8 @@ export default function Videos() {
   const [statusF, setStatusF] = useState<'all' | 'unwatched' | 'watched' | 'progress'>('all')
   const [sort, setSort] = useState<'name' | 'date' | 'duration' | 'size'>('name')
   const [toAdd, setToAdd] = useState('')
+  const [scanToast, setScanToast] = useState('')
+  const flashScan = (m: string) => { setScanToast(m); window.setTimeout(() => setScanToast(''), 3000) }
 
   const inWatchlist = (id: string) => watchlist.some(w => w.videoId === id)
 
@@ -130,9 +133,15 @@ export default function Videos() {
         <button className="btn btn-primary" onClick={() => fileRef.current?.click()}>
           <Upload size={16} /> Add videos
         </button>
+        {nativeMediaSupported() && (
+          <button className="btn btn-ghost" onClick={async () => { try { const m = await importNativeMedia('video'); flashScan(m) } catch (e: any) { flashScan(e?.message || 'Scan failed') } }} title="Scan device media library">
+            <RefreshCw size={16} /> Rescan device
+          </button>
+        )}
         <input ref={fileRef} type="file" multiple accept="video/*,.srt,.vtt" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => { pickFiles(e.target.files); e.target.value = '' }} />
       </div>
 
+      {scanToast && <div style={{ fontSize: 12, color: 'var(--accent)', marginBottom: 8 }}>{scanToast}</div>}
       <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
         {VIEWS.map(v => (
           <button key={v.id} className={'chip' + (view === v.id ? ' active' : '')} onClick={() => { setView(v.id); setDrill(null) }}>{v.label}</button>
