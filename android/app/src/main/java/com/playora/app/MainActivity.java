@@ -64,6 +64,10 @@ public class MainActivity extends AppCompatActivity {
     private final ActivityResultLauncher<String[]> permissionLauncher =
             registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), result -> { });
 
+    private String pendingTreeUri;
+    private String pendingTreeName;
+    private boolean pendingTreeCallback = false;
+
     private final ActivityResultLauncher<Intent> treePicker =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
                 if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
@@ -91,10 +95,6 @@ public class MainActivity extends AppCompatActivity {
                     pendingTreeCallback = false;
                 }
             });
-
-    private String pendingTreeUri;
-    private String pendingTreeName;
-    private boolean pendingTreeCallback = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
