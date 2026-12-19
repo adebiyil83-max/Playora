@@ -1,0 +1,330 @@
+import { useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { useStore } from '../store'
+import { Trash2, Moon, Sun, Contrast, FolderOpen, HardDrive, RefreshCw, Plus, X } from 'lucide-react'
+import { addFolderRootInteractive, addSessionRoot, grantRoot, removeRoot, rescanAll, supportsDirPicker } from '../utils/device'
+import { importNativeMedia, nativeMediaSupported } from '../utils/nativeMedia'
+import { isNative, nativePlatform } from '../utils/native'
+
+export default function Settings() {
+  const settings = useStore(s => s.settings)
+  const setSettings = useStore(s => s.setSettings)
+  const tracks = useStore(s => s.tracks)
+  const videos = useStore(s => s.videos)
+  const roots = useStore(s => s.deviceRoots)
+  const navigate = useNavigate()
+  const clearTracks = () => useStore.setState({ tracks: [] })
+  const clearVideos = () => useStore.setState({ videos: [] })
+  const [devBusy, setDevBusy] = useState(false)
+  const [devMsg, setDevMsg] = useState('')
+  const profiles = useStore(s => s.playbackProfiles)
+  const addProfile = useStore(s => s.addPlaybackProfile)
+  const applyProfile = useStore(s => s.applyPlaybackProfile)
+  const deleteProfile = useStore(s => s.deletePlaybackProfile)
+  const [profileName, setProfileName] = useState('')
+  const folderRef = useRef<HTMLInputElement>(null)
+  const filesRef = useRef<HTMLInputElement>(null)
+
+  const devRun = async (fn: () => Promise<string | void>) => {
+    if (devBusy) return
+    setDevBusy(true); setDevMsg('')
+    try {
+      const m = await fn()
+      if (m) setDevMsg(m)
+    } catch (e: any) {
+      if (e?.name !== 'AbortError') setDevMsg(e?.message || 'The action failed.')
+    }
+    setDevBusy(false)
+  }
+
+  const addRoot = (kind: 'folder' | 'sd') => devRun(async () => { await addFolderRootInteractive(kind); return 'Folder added and scanned.' })
+  const rescan = () => devRun(async () => { await rescanAll(false); return 'Library refreshed.' })
+  const nativeScan = () => devRun(async () => await importNativeMedia('all'))
+  const grant = (id: string) => devRun(async () => { const ok = await grantRoot(id); return ok ? 'Access granted and folder scanned.' : 'Access was not granted.' })
+  const dropRoot = (id: string, name: string) => {
+    if (!window.confirm(`Remove "${name}" from PLAYORA?\n\nThis removes its files from the PLAYORA library. Files on your device are NOT deleted.`)) return
+    void devRun(async () => { await removeRoot(id); return 'Folder removed from the library.' })
+  }
+  const restoreFolder = (which: 'excludedFolders' | 'hiddenFolders', path: string) => {
+    const cur = useStore.getState().settings
+    setSettings({ [which]: cur[which].filter(p => p !== path) } as any)
+    void rescanAll(false)
+  }
+
+  const Row = ({ label, children }: any) => (
+    <div className="row" style={{ justifyContent: 'space-between', padding: '12px 0', borderBottom: '1px solid var(--border)' }}>
+      <div style={{ fontWeight: 500 }}>{label}</div>
+      <div>{children}</div>
+    </div>
+  )
+
+  const modules = [
+    { label: 'PLAYORA Organiser', path: '/organiser' },
+    { label: 'PLAYORA Share', path: '/share' },
+    { label: 'PLAYORA Studio', path: '/studio' },
+    { label: 'PLAYORA Modes', path: '/modes' },
+    { label: 'PLAYORA Intelligence', path: '/intelligence' },
+    { label: 'Playback Scheduling', path: '/schedules' },
+    { label: 'Music Discovery', path: '/music-discovery' },
+    { label: 'Personalise (navigation, controls, gestures, profiles)', path: '/personalise' },
+    { label: 'Advanced Search', path: '/search' },
+    { label: 'Driving Mode', path: '/driving' },
+    { label: 'Network & Devices', path: '/network' },
+    { label: 'Backup & Recovery', path: '/backup' },
+    { label: 'Exclusive Modules (Sleep, SoundCheck, Mini, Memories, Quick Control, Organiser, Share, Studio, Modes, Intelligence)', path: '/exclusive' },
+    { label: 'More modules', path: '/more' },
+    { label: 'Accessibility', path: '/accessibility' },
+    { label: 'Performance', path: '/performance' },
+    { label: 'Security & Privacy', path: '/security' },
+    { label: 'Implementation Status', path: '/status' },
+  ]
+
+  return (
+    <div className="fade-in">
+      <h2 className="section-title" style={{ marginBottom: 16 }}>Settings</h2>
+
+      <div className="card" style={{ marginBottom: 16 }}>
+        <h3 style={{ marginBottom: 8 }}>Appearance</h3>
+        <Row label="Theme">
+          <div className="row" style={{ gap: 6 }}>
+            <button className={'chip' + (settings.theme === 'dark' ? ' active' : '')} onClick={() => setSettings({ theme: 'dark' })}><Moon size={14} /> Dark</button>
+            <button className={'chip' + (settings.theme === 'light' ? ' active' : '')} onClick={() => setSettings({ theme: 'light' })}><Sun size={14} /> Light</button>
+            <button className={'chip' + (settings.theme === 'high-contrast' ? ' active' : '')} onClick={() => setSettings({ theme: 'high-contrast' })}><Contrast size={14} /> HC</button>
+          </div>
+        </Row>
+        <Row label="Accent color">
+          <div className="row" style={{ gap: 6 }}>
+            {(['purple','blue','pink','green'] as const).map(c => (
+              <button key={c} className={'chip' + (settings.accent === c ? ' active' : '')} onClick={() => setSettings({ accent: c })} style={{ textTransform: 'capitalize' }}>{c}</button>
+            ))}
+          </div>
+        </Row>
+        <Row label="Font scale">
+          <input className="range" type="range" min={0.8} max={1.6} step={0.1} value={settings.fontScale} onChange={e => setSettings({ fontScale: +e.target.value })} style={{ width: 160 }} />
+        </Row>
+      </div>
+
+      <div className="card" style={{ marginBottom: 16 }}>
+        <h3 style={{ marginBottom: 8 }}>Playback</h3>
+        <Row label="Default speed">
+          <select className="select" style={{ width: 100 }} value={settings.playbackSpeed} onChange={e => setSettings({ playbackSpeed: +e.target.value })}>
+            {[0.5,0.75,1,1.25,1.5,2].map(s => <option key={s} value={s}>{s}x</option>)}
+          </select>
+        </Row>
+        <Row label="Bass boost">
+          <input className="range" type="range" min={0} max={10} step={1} value={settings.bassBoost} onChange={e => setSettings({ bassBoost: +e.target.value })} style={{ width: 160 }} />
+        </Row>
+        <Row label="Equalizer preset">
+          <select className="select" style={{ width: 140 }} value={settings.equalizerPreset} onChange={e => setSettings({ equalizerPreset: e.target.value })}>
+            {['Flat','Bass Boost','Treble Boost','Vocal','Rock','Pop','Jazz','Classical'].map(p => <option key={p} value={p}>{p}</option>)}
+          </select>
+        </Row>
+        <Row label="Sleep timer (min)">
+          <select className="select" style={{ width: 100 }} value={settings.sleepTimerMinutes ?? ''} onChange={e => setSettings({ sleepTimerMinutes: e.target.value ? +e.target.value : null })}>
+            <option value="">Off</option>
+            {[5,10,15,30,45,60].map(m => <option key={m} value={m}>{m}</option>)}
+          </select>
+        </Row>
+        <Row label="Headphone profile">
+          <select className="select" style={{ width: 140 }} value={settings.headphoneProfile} onChange={e => setSettings({ headphoneProfile: e.target.value })}>
+            {['Default','Flat','Warm','Bright','Bass Boost'].map(p => <option key={p} value={p}>{p}</option>)}
+          </select>
+        </Row>
+      </div>
+
+      <div className="card" style={{ marginBottom: 16 }}>
+        <h3 style={{ marginBottom: 8 }}>Playback preferences</h3>
+        <Row label="Resume where you stopped">
+          <button className={'toggle' + (settings.resumePlayback ? ' on' : '')} onClick={() => setSettings({ resumePlayback: !settings.resumePlayback })} aria-label="Resume where you stopped" />
+        </Row>
+        <Row label="Pause when headphones disconnect">
+          <button className={'toggle' + (settings.pauseOnHeadphoneUnplug ? ' on' : '')} onClick={() => setSettings({ pauseOnHeadphoneUnplug: !settings.pauseOnHeadphoneUnplug })} aria-label="Pause when headphones disconnect" />
+        </Row>
+        <Row label="Mono audio (single earbud)">
+          <button className={'toggle' + (settings.monoAudio ? ' on' : '')} onClick={() => setSettings({ monoAudio: !settings.monoAudio })} aria-label="Mono audio" />
+        </Row>
+        <Row label="Auto-play next episode">
+          <button className={'toggle' + (settings.autoNextEpisode ? ' on' : '')} onClick={() => setSettings({ autoNextEpisode: !settings.autoNextEpisode })} aria-label="Auto-play next episode" />
+        </Row>
+        <Row label="Sleep fade-out">
+          <select className="select" style={{ width: 110 }} value={settings.sleepFadeSeconds} onChange={e => setSettings({ sleepFadeSeconds: +e.target.value })}>
+            {[0, 5, 10, 15, 30].map(s => <option key={s} value={s}>{s} sec</option>)}
+          </select>
+        </Row>
+        <Row label="Visualiser style">
+          <select className="select" style={{ width: 130 }} value={settings.visualizerStyle} onChange={e => setSettings({ visualizerStyle: e.target.value as any })}>
+            <option value="bars">Bars</option>
+            <option value="wave">Wave</option>
+            <option value="ring">Ring</option>
+            <option value="off">Off</option>
+          </select>
+        </Row>
+        <Row label="Player background">
+          <select className="select" style={{ width: 130 }} value={settings.playerBackground} onChange={e => setSettings({ playerBackground: e.target.value as any })}>
+            <option value="aurora">Aurora</option>
+            <option value="midnight">Midnight</option>
+            <option value="ember">Ember</option>
+            <option value="forest">Forest</option>
+            <option value="plain">Plain</option>
+          </select>
+        </Row>
+        <Row label="Quick Control floating button">
+          <button className={'toggle' + (settings.quickControl ? ' on' : '')} onClick={() => setSettings({ quickControl: !settings.quickControl })} aria-label="Quick Control" />
+        </Row>
+        <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+          <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>Playback profiles</div>
+          <div style={{ fontSize: 12, color: 'var(--fg-muted)', marginBottom: 8 }}>A profile stores the current speed, EQ preset, bass boost, volume and headphone profile. Apply it later with one tap.</div>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+            <input className="input" style={{ maxWidth: 200 }} placeholder="Profile name (for example Car)" value={profileName} onChange={e => setProfileName(e.target.value)} aria-label="Profile name" />
+            <button className="btn btn-primary" disabled={!profileName.trim()} onClick={() => { if (addProfile(profileName)) { setProfileName(''); setDevMsg('Playback profile saved.') } }}>Save current settings</button>
+          </div>
+          {profiles.length === 0 ? <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>No profiles saved yet.</div> : (
+            <div style={{ display: 'grid', gap: 6 }}>
+              {profiles.map(p => (
+                <div key={p.id} className="row" style={{ gap: 8, padding: '6px 8px', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', flexWrap: 'wrap' }}>
+                  <div style={{ flex: 1, minWidth: 120 }}>
+                    <div style={{ fontWeight: 600, fontSize: 13 }}>{p.name}</div>
+                    <div style={{ fontSize: 11, color: 'var(--fg-muted)' }}>{p.equalizerPreset} · {p.speed}x · bass {p.bassBoost} · vol {Math.round(p.volume * 100)}%</div>
+                  </div>
+                  <button className="btn btn-ghost" style={{ padding: '5px 10px', fontSize: 12 }} onClick={() => { applyProfile(p.id); setDevMsg(`Profile "${p.name}" applied.`) }}>Apply</button>
+                  <button className="btn-icon" onClick={() => deleteProfile(p.id)} aria-label={'Delete profile ' + p.name}><Trash2 size={14} /></button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        <div style={{ fontSize: 11, color: 'var(--fg-muted)', marginTop: 8 }}>Headset buttons and lock-screen controls use the browser Media Session API. Bluetooth output uses your device audio settings. Dashboard layout is on the Home page (Customise dashboard).</div>
+      </div>
+
+      <div className="card" style={{ marginBottom: 16 }}>
+        <h3 style={{ marginBottom: 8 }}>Privacy & security</h3>
+        <Row label="App lock (PIN)">
+          <div className="row" style={{ gap: 8 }}>
+            <button className={'toggle' + (settings.appLock ? ' on' : '')} onClick={() => setSettings({ appLock: !settings.appLock })} />
+            {settings.appLock && (
+              <input className="input" style={{ width: 100 }} type="password" maxLength={6} placeholder="PIN" value={settings.appLockPin} onChange={e => setSettings({ appLockPin: e.target.value })} />
+            )}
+          </div>
+        </Row>
+      </div>
+
+      <div className="card" style={{ marginBottom: 16 }}>
+        <h3 style={{ marginBottom: 8 }}>Storage</h3>
+        <Row label="Tracks"><span>{tracks.length}</span></Row>
+        <Row label="Videos"><span>{videos.length}</span></Row>
+        <Row label="Clear music library">
+          <button className="btn btn-ghost" onClick={clearTracks}><Trash2 size={14} /> Clear</button>
+        </Row>
+        <Row label="Clear video library">
+          <button className="btn btn-ghost" onClick={clearVideos}><Trash2 size={14} /> Clear</button>
+        </Row>
+      </div>
+
+      <div className="card" style={{ marginBottom: 16 }}>
+        <h3 style={{ marginBottom: 8 }}>Device storage & files</h3>
+        {devMsg && <div style={{ fontSize: 12, color: 'var(--accent)', marginBottom: 8 }}>{devMsg}</div>}
+        <Row label="Automatic scan">
+          <button className={'toggle' + (settings.autoScan ? ' on' : '')} onClick={() => setSettings({ autoScan: !settings.autoScan })} aria-label="Automatic scan" />
+        </Row>
+        <Row label="Last scan">
+          <span style={{ fontSize: 12, color: 'var(--fg-muted)' }}>{settings.lastScanAt ? new Date(settings.lastScanAt).toLocaleString() : 'Not scanned yet'}</span>
+        </Row>
+        <Row label="Rescan now">
+          <button className="btn btn-primary" disabled={devBusy || roots.length === 0} onClick={rescan}><RefreshCw size={14} /> Rescan</button>
+        </Row>
+        <Row label="Device media library (Android MediaStore / iOS)">
+          {nativeMediaSupported() ? (
+            <button className="btn btn-primary" disabled={devBusy} onClick={nativeScan}><HardDrive size={14} /> Scan device media</button>
+          ) : (
+            <span style={{ fontSize: 11, color: 'var(--fg-muted)', textAlign: 'right', maxWidth: 240 }}>
+              {isNative() ? 'The native media bridge is not available in this build.' : `Requires the ${nativePlatform() === 'web' ? 'Android or iOS' : nativePlatform()} app. The web build uses folder access and file pickers above.`}
+            </span>
+          )}
+        </Row>
+        <Row label="Add device folder">
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            {supportsDirPicker() ? (
+              <>
+                <button className="btn btn-ghost" disabled={devBusy} onClick={() => addRoot('folder')}><Plus size={14} /> Folder</button>
+                <button className="btn btn-ghost" disabled={devBusy} onClick={() => addRoot('sd')}><HardDrive size={14} /> SD card folder</button>
+              </>
+            ) : (
+              <>
+                <button className="btn btn-ghost" disabled={devBusy} onClick={() => folderRef.current?.click()}><Plus size={14} /> Folder</button>
+                <button className="btn btn-ghost" onClick={() => filesRef.current?.click()}>Select files</button>
+              </>
+            )}
+          </div>
+          <input ref={folderRef} type="file" multiple hidden {...({ webkitdirectory: '', directory: '' } as any)} onChange={e => { const f = e.target.files; if (f?.length && addSessionRoot(f)) setDevMsg('Folder added for this session.'); e.target.value = '' }} />
+          <input ref={filesRef} type="file" multiple hidden accept="audio/*,video/*,.srt,.vtt" onChange={e => { const f = e.target.files; if (f?.length && addSessionRoot(f, { name: 'Selected files' })) setDevMsg('Files added for this session.'); e.target.value = '' }} />
+        </Row>
+        {roots.length > 0 && (
+          <div style={{ marginTop: 8, display: 'grid', gap: 6 }}>
+            {roots.map(r => (
+              <div key={r.id} className="row" style={{ gap: 8, padding: '8px 10px', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', flexWrap: 'wrap' }}>
+                <FolderOpen size={16} color="var(--accent)" />
+                <div style={{ flex: 1, minWidth: 120 }}>
+                  <div style={{ fontWeight: 600, fontSize: 13 }}>{r.name}</div>
+                  <div style={{ fontSize: 11, color: 'var(--fg-muted)' }}>
+                    {r.kind === 'sd' ? 'SD card / external folder' : r.kind === 'picked' ? 'Selected files' : r.kind === 'native' ? 'Native device media (MediaStore / iOS library)' : 'Internal storage folder'}
+                    {' · '}{r.persistent ? (r.needsPermission ? 'Access needs to be confirmed' : 'Access remembered') : 'Session only'}
+                  </div>
+                </div>
+                {r.persistent && r.needsPermission && (
+                  <button className="btn btn-primary" disabled={devBusy} onClick={() => grant(r.id)}>Grant access</button>
+                )}
+                <button className="btn-icon" onClick={() => dropRoot(r.id, r.name)} title="Remove from PLAYORA (files on device stay)" aria-label={'Remove ' + r.name}><Trash2 size={15} /></button>
+              </div>
+            ))}
+          </div>
+        )}
+        {settings.excludedFolders.length > 0 && (
+          <div style={{ marginTop: 12 }}>
+            <div style={{ fontSize: 12, color: 'var(--fg-muted)', marginBottom: 6 }}>Excluded from automatic scanning (not scanned):</div>
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              {settings.excludedFolders.map(p => (
+                <span key={p} className="chip" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  {p}
+                  <button className="btn-icon" style={{ padding: 0, width: 16, height: 16 }} onClick={() => restoreFolder('excludedFolders', p)} aria-label={'Restore ' + p}><X size={12} /></button>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+        {settings.hiddenFolders.length > 0 && (
+          <div style={{ marginTop: 12 }}>
+            <div style={{ fontSize: 12, color: 'var(--fg-muted)', marginBottom: 6 }}>Hidden from the media library (still on device):</div>
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              {settings.hiddenFolders.map(p => (
+                <span key={p} className="chip" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  {p}
+                  <button className="btn-icon" style={{ padding: 0, width: 16, height: 16 }} onClick={() => restoreFolder('hiddenFolders', p)} aria-label={'Restore ' + p}><X size={12} /></button>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+        <div style={{ fontSize: 11, color: 'var(--fg-muted)', marginTop: 10 }}>
+          PLAYORA reads only folders you choose. It never opens private app folders. In Chrome and Edge, folder access is remembered between visits. Other browsers let you pick a folder for the current session.
+        </div>
+      </div>
+
+      <div className="card" style={{ marginBottom: 16 }}>
+        <h3 style={{ marginBottom: 8 }}>Modules</h3>
+        {modules.map(m => (
+          <div key={m.path} className="list-row" onClick={() => navigate(m.path)} style={{ cursor: 'pointer' }}>
+            <div style={{ flex: 1, fontSize: 13 }}>{m.label}</div>
+          </div>
+        ))}
+      </div>
+
+      <div className="card">
+        <h3 style={{ marginBottom: 8 }}>About</h3>
+        <Row label="App"><span>PLAYORA</span></Row>
+        <Row label="Tagline"><span>Music. Videos. Your World.</span></Row>
+        <Row label="Version"><span>4.0.0</span></Row>
+        <Row label="Platform"><span>Web (responsive)</span></Row>
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,84 @@
+# PLAYORA native bridge (Android / iOS)
+
+PLAYORA 3.0 is a web app. Some features cannot be done in a browser: Android MediaStore, the Storage Access Framework, iOS document pickers and PhotoKit, home-screen widgets, Android Auto, DLNA/UPnP/SMB/FTP discovery, full Chromecast sessions and full background playback.
+
+The web app already looks for a native bridge object. When PLAYORA runs inside an Android WebView or an iOS WKWebView, the shell adds `window.PlayoraNative`. Every function is optional; PLAYORA checks for each one and shows "Requires native" on the Status page when it is missing.
+
+Reference Android source is in `native/android/`. It has not been compiled or tested in this workspace (no Android SDK or Gradle here). Treat it as a starting point for the native shell.
+
+## JavaScript interface
+
+```ts
+interface PlayoraNativeBridge {
+  isNative?: boolean
+  platform?: 'android' | 'ios'
+
+  // Android: request READ_MEDIA_AUDIO / READ_MEDIA_VIDEO (API 33+) or READ_EXTERNAL_STORAGE (older).
+  // Call this only when the user presses "Scan device media".
+  requestMediaPermission?(kind: 'audio' | 'video' | 'all'): Promise<boolean> | boolean
+
+  // Android MediaStore / iOS library. Return a JSON array (or a JSON string).
+  // duration is in seconds. uri is a content:// URI or a file URL.
+  queryMediaStore?(kind: 'audio' | 'video'): Promise<string | NativeMediaItem[]> | string | NativeMediaItem[]
+
+  // Android: open ACTION_OPEN_DOCUMENT_TREE. Returns JSON { name, uri }.
+  pickDocumentTree?(): Promise<string | { name: string; uri: string } | null>
+
+  // iOS: UIDocumentPickerViewController. Returns a JSON list of NativeMediaItem.
+  pickIosDocuments?(): Promise<string | NativeMediaItem[]> | string | NativeMediaItem[]
+
+  // Turn a content:// URI into a URL that the WebView can play (for example a local proxy URL).
+  getMediaStreamUrl?(uri: string): Promise<string> | string
+
+  // Home-screen widget state: { title, artist, album, isPlaying, cover, queueLength } as JSON.
+  updateWidget?(payload: string): void
+
+  // Android Auto / driving interface on or off.
+  setDrivingMode?(on: boolean): void
+
+  // Chromecast: { action, videoId, title, url } as JSON.
+  cast?(payload: string): void
+
+  // Local network scan. Returns a JSON array of devices as NativeMediaItem-like objects.
+  scanNetwork?(type: 'dlna' | 'upnp' | 'smb' | 'ftp' | 'chromecast'): Promise<string> | string
+}
+
+interface NativeMediaItem {
+  id: string
+  name: string
+  uri: string
+  path?: string
+  title?: string
+  artist?: string
+  album?: string
+  duration?: number   // seconds
+  size?: number
+  mime?: string
+  lastModified?: number
+}
+```
+
+## Where PLAYORA calls the bridge
+
+| Feature | File | Function |
+| --- | --- | --- |
+| Device media import (MediaStore) | `src/utils/nativeMedia.ts` | `requestMediaPermission`, `queryMediaStore`, `getMediaStreamUrl` |
+| Settings button "Scan device media" | `src/pages/Settings.tsx` | shown only when `queryMediaStore` exists |
+| Home-screen widget state | `src/components/AudioEngine.tsx` | `updateWidget` |
+| Driving mode | `src/pages/Driving.tsx` | `setDrivingMode` |
+| Chromecast | `src/pages/VideoPlayerPage.tsx`, `src/pages/Network.tsx` | `cast` |
+| DLNA / UPnP / SMB / FTP | `src/pages/Network.tsx` | `scanNetwork`, `getMediaStreamUrl` |
+| iOS picker | `src/utils/native.ts` | `pickIosDocuments` (helper ready, UI hookup needs the iOS shell) |
+
+## Permissions
+
+- Request media permission only when the user presses "Scan device media".
+- Never scan private app folders (`Android/data`, `Android/obb`) or hidden system folders.
+- For SAF, persist the tree URI permission with `takePersistableUriPermission` and store the URI.
+- On Android 13+ use `READ_MEDIA_AUDIO` and `READ_MEDIA_VIDEO`. On older versions use `READ_EXTERNAL_STORAGE` with `maxSdkVersion="32"`.
+- iOS: use the document picker (no storage permission needed) and PhotoKit with `PHPhotoLibrary.requestAuthorization` only when the user chooses the Photos library.
+
+## Background audio and Android Auto
+
+- Background playback needs a foreground service with a `MediaSession` (Android) or `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter` (iOS).
+- Android Auto needs a `MediaBrowserServiceCompat` declared in the manifest with `<meta-data android:name="com.google.android.gms.car.application" ...>` and a browse tree of the PLAYORA library. See the TODO comments in `native/android/app/src/main/java/com/playora/app/PlayoraBridge.kt`.
