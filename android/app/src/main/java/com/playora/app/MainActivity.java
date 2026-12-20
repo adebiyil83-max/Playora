@@ -1276,7 +1276,7 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void stopMediaSession() {
             try {
-                stopService(new Intent(this, PlaybackService.class));
+                stopService(new Intent(MainActivity.this, PlaybackService.class));
             } catch (Throwable t) {
                 Log.w(TAG, "stopMediaSession failed", t);
             }
