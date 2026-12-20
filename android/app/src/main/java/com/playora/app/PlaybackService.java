@@ -11,9 +11,6 @@ import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.drawable.Icon;
-import android.media.AudioAttributes;
-import android.media.AudioFocusRequest;
-import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -61,8 +58,6 @@ public class PlaybackService extends Service {
     public static volatile boolean running = false;
 
     private MediaSession session;
-    private AudioManager audioManager;
-    private AudioFocusRequest focusRequest;
     private boolean playing = false;
     private boolean hasPrev = false;
     private boolean hasNext = false;
@@ -82,7 +77,9 @@ public class PlaybackService extends Service {
     public void onCreate() {
         super.onCreate();
         running = true;
-        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        // The actual audio is played by the WebView (Chromium), which owns audio focus.
+        // This service only shows the notification and media session. If it also requested
+        // audio focus, the two focus owners would fight and playback would pause itself.
         session = new MediaSession(this, "PLAYORA");
         session.setCallback(new MediaSession.Callback() {
             @Override
@@ -144,13 +141,13 @@ public class PlaybackService extends Service {
             if (intent != null) {
                 String action = intent.getAction();
                 if (ACTION_STOP.equals(action)) {
-                    abandonFocus();
                     stopForegroundCompat();
                     stopSelf();
                     return START_NOT_STICKY;
                 }
                 if (ACTION_TOGGLE.equals(action)) {
-                    sendAction(playing ? "pause" : "play");
+                    // Let the player decide from the real video/audio element state.
+                    sendAction("toggle");
                 } else if (ACTION_PREV.equals(action)) {
                     if (hasPrev) sendAction("prev");
                 } else if (ACTION_NEXT.equals(action)) {
@@ -190,7 +187,6 @@ public class PlaybackService extends Service {
     }
 
     private void applyState() {
-        if (playing) requestFocus(); else abandonFocus();
         updateSession();
         Notification n = buildNotification();
         if (!inForeground) {
@@ -245,7 +241,7 @@ public class PlaybackService extends Service {
                 conn.setConnectTimeout(8000);
                 conn.setReadTimeout(8000);
                 conn.setInstanceFollowRedirects(true);
-                conn.setRequestProperty("User-Agent", "PLAYORA v4.2.0");
+                conn.setRequestProperty("User-Agent", "PLAYORA v4.3.0");
                 try {
                     if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
                         InputStream in = conn.getInputStream();
@@ -272,49 +268,6 @@ public class PlaybackService extends Service {
             return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, o2);
         } catch (Throwable t) {
             return null;
-        }
-    }
-
-    private void requestFocus() {
-        try {
-            if (audioManager == null) return;
-            if (Build.VERSION.SDK_INT >= 26) {
-                if (focusRequest == null) {
-                    focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                            .setAudioAttributes(new AudioAttributes.Builder()
-                                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                                    .setContentType(isVideo ? AudioAttributes.CONTENT_TYPE_MOVIE : AudioAttributes.CONTENT_TYPE_MUSIC)
-                                    .build())
-                            .setOnAudioFocusChangeListener(this::onFocusChange)
-                            .setWillPauseWhenDucked(false)
-                            .build();
-                }
-                audioManager.requestAudioFocus(focusRequest);
-            } else {
-                audioManager.requestAudioFocus(this::onFocusChange, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
-            }
-        } catch (Throwable t) {
-            Log.w(TAG, "audio focus request failed", t);
-        }
-    }
-
-    private void abandonFocus() {
-        try {
-            if (audioManager == null) return;
-            if (Build.VERSION.SDK_INT >= 26) {
-                if (focusRequest != null) audioManager.abandonAudioFocusRequest(focusRequest);
-            } else {
-                audioManager.abandonAudioFocus(this::onFocusChange);
-            }
-        } catch (Throwable t) {
-            Log.w(TAG, "audio focus abandon failed", t);
-        }
-    }
-
-    private void onFocusChange(int change) {
-        Log.i(TAG, "audio focus change=" + change);
-        if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-            if (playing) sendAction("pause");
         }
     }
 
@@ -416,7 +369,6 @@ public class PlaybackService extends Service {
     @Override
     public void onDestroy() {
         running = false;
-        try { abandonFocus(); } catch (Throwable t) { }
         try { if (session != null) { session.setActive(false); session.release(); } } catch (Throwable t) { }
         session = null;
         try { stopForegroundCompat(); } catch (Throwable t) { }

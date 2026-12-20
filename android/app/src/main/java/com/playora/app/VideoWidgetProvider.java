@@ -33,9 +33,7 @@ public class VideoWidgetProvider extends AppWidgetProvider {
         } else if (ACTION_NEXT.equals(action)) {
             PlayoraWidgets.dispatch("next");
         } else if (ACTION_TOGGLE.equals(action)) {
-            SharedPreferences sp = context.getSharedPreferences("playora_widgets", Context.MODE_PRIVATE);
-            boolean playing = sp.getBoolean("video_playing", false);
-            PlayoraWidgets.dispatch(playing ? "pause" : "play");
+            PlayoraWidgets.dispatch("toggle");
         }
     }
 }

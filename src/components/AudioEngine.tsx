@@ -281,6 +281,7 @@ export default function AudioEngine() {
     setMusicActionHandler((action: string) => {
       const st = useStore.getState()
       if (action === 'play') st.setIsPlaying(true)
+      else if (action === 'toggle') st.setIsPlaying(!st.player.isPlaying)
       else if (action === 'pause') st.setIsPlaying(false)
       else if (action === 'stop') st.setIsPlaying(false)
       else if (action === 'next') st.next()

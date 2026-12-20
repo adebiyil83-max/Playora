@@ -7,6 +7,7 @@ import {
   hasNative, nativeCast, nativeGetVolume, nativeSetVolume, nativeSetScreenBrightness, nativeSetOrientation,
   nativeStartMediaSession, nativeStopMediaSession, nativeSetPipEnabled, nativeEnterPip,
   nativeRequestNotificationPermission, nativeSaveScreenshot, nativeUpdateMediaSessionFull, nativeUpdateWidget,
+  nativeSubtitleHash,
 } from '../utils/native'
 import {
   parseSubtitle, detectMediaName, subtitleLanguageOf, extractEmbeddedSubtitles, searchOpenSubtitles,
@@ -77,6 +78,9 @@ export default function VideoPlayerPage() {
   const [subNotice, setSubNotice] = useState('')
   const [onlineOpen, setOnlineOpen] = useState(false)
   const [onlineQuery, setOnlineQuery] = useState('')
+  const [onlineYear, setOnlineYear] = useState('')
+  const [onlineDetected, setOnlineDetected] = useState('')
+  const [fileHash, setFileHash] = useState<{ hash: string; size: number } | null>(null)
   const [onlineSeason, setOnlineSeason] = useState('')
   const [onlineEpisode, setOnlineEpisode] = useState('')
   const [onlineSeries, setOnlineSeries] = useState(false)
@@ -142,6 +146,7 @@ export default function VideoPlayerPage() {
   const lockedRef = useRef(false)
   const panelRef = useRef<Panel>(null)
   const lastTouchEndRef = useRef(0)
+  const hashCacheRef = useRef<{ url: string; value: { hash: string; size: number } | null; promise: Promise<{ hash: string; size: number } | null> } | null>(null)
   const seekToastTimer = useRef<number | null>(null)
   const dragClearTimer = useRef<number | null>(null)
   const resumeTimer = useRef<number | null>(null)
@@ -279,6 +284,44 @@ export default function VideoPlayerPage() {
     }
   }
 
+  // One place for Play/Pause commands. Every control (button, double tap, notification,
+  // lock screen, PiP, widget) uses these. Each command is idempotent: Play never pauses,
+  // Pause never starts playback.
+  const playNow = () => {
+    const v = vref.current
+    if (!v) return
+    setResumePrompt(null)
+    if (!v.paused && !v.ended) {
+      playingRef.current = true
+      setPlaying(true)
+      scheduleHide()
+      return
+    }
+    try {
+      const p = v.play()
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          if (!v.paused) { playingRef.current = true; setPlaying(true); scheduleHide() }
+        }).catch(() => { /* blocked or not ready */ })
+      }
+    } catch { /* ignore */ }
+  }
+  const pauseNow = () => {
+    const v = vref.current
+    if (!v) return
+    if (!v.paused) { try { v.pause() } catch { /* ignore */ } }
+    playingRef.current = false
+    setPlaying(false)
+    clearHide()
+    setShowControls(true)
+  }
+  const togglePlay = () => {
+    const v = vref.current
+    if (!v) return
+    if (v.paused || v.ended) playNow()
+    else pauseNow()
+  }
+
   useEffect(() => {
     setShowControls(true)
     scheduleHide()
@@ -325,6 +368,7 @@ export default function VideoPlayerPage() {
     v.src = video.url
     v.playbackRate = speedRef.current
     setMediaError('')
+    playingRef.current = false
     setPlaying(false)
     setPosition(video.position || 0)
     setResumePrompt(null)
@@ -367,7 +411,7 @@ export default function VideoPlayerPage() {
         if (resumeTimer.current !== null) window.clearTimeout(resumeTimer.current)
         resumeTimer.current = window.setTimeout(() => setResumePrompt(null), 6000)
       }
-      v.play().then(() => { setPlaying(true); scheduleHide() }).catch(() => {})
+      playNow()
     }
     const onTime = () => {
       const t = v.currentTime
@@ -384,7 +428,19 @@ export default function VideoPlayerPage() {
         updateVideo(videoId, nearEnd ? { position: t, lastWatchedAt: now } : { position: t, lastWatchedAt: now, watched: false })
       }
     }
+    const onPlayEv = () => {
+      playingRef.current = true
+      setPlaying(true)
+    }
+    // The picture itself is the source of truth. If Android or the browser pauses the video,
+    // the controls, notification and widget follow the real state.
+    const onPauseEv = () => {
+      if (handedOverRef.current) return
+      playingRef.current = false
+      setPlaying(false)
+    }
     const onEnd = () => {
+      playingRef.current = false
       setPlaying(false)
       updateVideo(videoId, { position: 0, watched: true, lastWatchedAt: Date.now() })
       const st = useStore.getState()
@@ -396,14 +452,18 @@ export default function VideoPlayerPage() {
         setCountdown(8)
       }
     }
-    const onErr = () => { setPlaying(false); setMediaError('This file cannot be decoded by this player. The format may be unsupported here.') }
+    const onErr = () => { playingRef.current = false; setPlaying(false); setMediaError('This file cannot be decoded by this player. The format may be unsupported here.') }
     v.addEventListener('loadedmetadata', onMeta)
     v.addEventListener('timeupdate', onTime)
+    v.addEventListener('play', onPlayEv)
+    v.addEventListener('pause', onPauseEv)
     v.addEventListener('ended', onEnd)
     v.addEventListener('error', onErr)
     return () => {
       v.removeEventListener('loadedmetadata', onMeta)
       v.removeEventListener('timeupdate', onTime)
+      v.removeEventListener('play', onPlayEv)
+      v.removeEventListener('pause', onPauseEv)
       v.removeEventListener('ended', onEnd)
       v.removeEventListener('error', onErr)
       const pos = v.currentTime > 0 ? v.currentTime : 0
@@ -567,9 +627,9 @@ export default function VideoPlayerPage() {
     const hasNext = !!nextT && nextT.id !== video.id
     setPlayerActionHandler((act: string) => {
       const v = vref.current
-      if (act === 'play') { v?.play().then(() => { setPlaying(true); scheduleHide() }).catch(() => {}); setResumePrompt(null) }
-      else if (act === 'pause') { v?.pause(); setPlaying(false); setShowControls(true) }
-      else if (act === 'stop') { v?.pause(); setPlaying(false) }
+      if (act === 'play') playNow()
+      else if (act === 'pause' || act === 'stop') pauseNow()
+      else if (act === 'toggle') togglePlay()
       else if (act === 'next' && hasNext && nextT) navFromSession(nextT.id)
       else if (act === 'prev' && hasPrev && prevT) navFromSession(prevT.id)
       else if (act.startsWith('seek:') && v) {
@@ -653,7 +713,7 @@ export default function VideoPlayerPage() {
     if (!bgPlay) return
     const onVis = () => {
       if (document.visibilityState === 'visible' && playingRef.current) {
-        vref.current?.play().catch(() => {})
+        playNow()
       }
     }
     document.addEventListener('visibilitychange', onVis)
@@ -670,21 +730,6 @@ export default function VideoPlayerPage() {
     if (vref.current) vref.current.playbackRate = s
   }
 
-  const togglePlay = () => {
-    const v = vref.current
-    if (!v) return
-    if (v.paused) {
-      v.play().then(() => { setPlaying(true); scheduleHide() }).catch(() => {})
-      setResumePrompt(null)
-    } else {
-      v.pause()
-      setPlaying(false)
-      // Paused: keep the title, timeline and all controls visible.
-      clearHide()
-      setShowControls(true)
-    }
-  }
-
   const resume = (from: number) => {
     const v = vref.current
     if (!v) return
@@ -692,7 +737,7 @@ export default function VideoPlayerPage() {
     setPosition(from)
     setResumePrompt(null)
     if (resumeTimer.current !== null) { window.clearTimeout(resumeTimer.current); resumeTimer.current = null }
-    v.play().then(() => setPlaying(true)).catch(() => {})
+    playNow()
   }
 
   const toggleFullscreen = () => {
@@ -908,20 +953,39 @@ export default function VideoPlayerPage() {
     if (opt) applySubtitleChoice(opt.choice)
   }
 
-  // Online subtitle search (OpenSubtitles.com). Uses the title, season and episode from the file name.
+  // Online subtitle search (OpenSubtitles.com). Detects the title, season, episode and year
+  // from the file name, adds the movie hash when the Android bridge can read the file,
+  // and fills the fields so the user can correct them before searching.
   const toggleOnlineSearch = () => {
     if (!video) return
     setOnlineOpen(prev => {
       const next = !prev
       if (next) {
-        const info = detectMediaName(video.fileName || video.name)
+        const info = detectMediaName(video.fileName || video.name || video.path || '')
         setOnlineQuery(info.title)
+        setOnlineYear(info.year ? String(info.year) : '')
         setOnlineSeries(!!(info.season && info.episode))
         setOnlineSeason(info.season ? String(info.season) : '')
         setOnlineEpisode(info.episode ? String(info.episode) : '')
+        setOnlineDetected(info.title + (info.season && info.episode ? ` · Season ${info.season} · Episode ${info.episode}` : '') + (info.year ? ` · ${info.year}` : ''))
         setOnlineLang(settings.subtitleSearchLanguage || 'en')
         setOnlineError('')
         setOnlineResults([])
+        const url = video.url
+        const existing = hashCacheRef.current && hashCacheRef.current.url === url ? hashCacheRef.current : null
+        if (existing) {
+          setFileHash(existing.value)
+        } else {
+          const entry: { url: string; value: { hash: string; size: number } | null; promise: Promise<{ hash: string; size: number } | null> } = {
+            url, value: null, promise: nativeSubtitleHash(url),
+          }
+          hashCacheRef.current = entry
+          setFileHash(null)
+          void entry.promise.then(h => {
+            entry.value = h
+            if (hashCacheRef.current === entry) setFileHash(h)
+          })
+        }
       }
       return next
     })
@@ -929,15 +993,27 @@ export default function VideoPlayerPage() {
   }
 
   const runOnlineSearch = async () => {
+    if (!onlineQuery.trim()) { setOnlineError('Enter a movie or series name.'); return }
     setOnlineBusy(true)
     setOnlineError('')
+    let hash = fileHash
+    const entry = video && hashCacheRef.current && hashCacheRef.current.url === video.url ? hashCacheRef.current : null
+    if (entry) {
+      const h = entry.value || await entry.promise
+      entry.value = h
+      if (h) { hash = h; setFileHash(h) }
+    }
     const res = await searchOpenSubtitles({
       apiKey: settings.opensubtitlesApiKey || '',
+      proxyUrl: settings.opensubtitlesProxyUrl || '',
       query: onlineQuery,
       languages: onlineLang,
       isSeries: onlineSeries,
       season: onlineSeries && onlineSeason ? +onlineSeason : undefined,
       episode: onlineSeries && onlineEpisode ? +onlineEpisode : undefined,
+      year: onlineYear ? +onlineYear : undefined,
+      moviehash: hash?.hash,
+      moviebytesize: hash?.size,
     })
     setOnlineResults(res.results)
     setOnlineError(res.error || (res.results.length ? '' : 'No subtitles found. Try a shorter title, another language or the year.'))
@@ -950,6 +1026,7 @@ export default function VideoPlayerPage() {
     setOnlineError('')
     const res = await downloadOpenSubtitle({
       apiKey: settings.opensubtitlesApiKey || '',
+      proxyUrl: settings.opensubtitlesProxyUrl || '',
       username: settings.opensubtitlesUsername || '',
       password: settings.opensubtitlesPassword || '',
       fileId: item.fileId,
@@ -957,6 +1034,10 @@ export default function VideoPlayerPage() {
     setOnlineDownloading(null)
     if (res.error || !res.text) { setOnlineError(res.error || 'The subtitle could not be downloaded.'); return }
     const name = res.fileName || item.fileName || (onlineQuery + '.srt')
+    if (!parseSubtitle(res.text, name).length) {
+      setOnlineError(`The downloaded file (${name}) has no readable subtitle lines. Try another result.`)
+      return
+    }
     const detected = subtitleLanguageOf(name)
     const lang = detected !== 'Unknown' ? detected : (item.language || onlineLang)
     const list = saveDownloadedSubtitle(video.id, { name, language: lang, text: res.text })
@@ -1075,7 +1156,7 @@ export default function VideoPlayerPage() {
     if (lockedRef.current) return
     if (region === 'center') {
       togglePlay()
-      flashFeedback('center', playing ? 'Pause' : 'Play')
+      flashFeedback('center', vref.current?.paused ? 'Pause' : 'Play')
     } else if (region === 'left') {
       seekWithFeedback(-10, 'left')
     } else {
@@ -1270,41 +1351,42 @@ export default function VideoPlayerPage() {
               <button type="button" className={'vp-chip' + (activeSub ? ' active' : '')} onClick={() => {
                 if (activeSub) return
                 const first = allSubOptions[0]
-                if (first) { applySubtitleChoice(first.choice); setSubNotice('') } else { setSubNotice('No subtitle track found yet. Search online or load a subtitle file.') }
+                if (first) { applySubtitleChoice(first.choice); setSubNotice('') } else { setSubNotice('No subtitle track found yet. Search Online Subtitles or Load Subtitle File.') }
                 bump()
               }}>ON</button>
               {embeddedLoading && <span className="vp-panel-note">Checking embedded subtitles…</span>}
             </div>
-            {allSubOptions.length > 0 && (
-              <div className="vp-panel-row" style={{ marginTop: 6 }}>
-                <span className="vp-panel-title">Track</span>
-                {allSubOptions.map(o => (
-                  <button key={o.key} type="button" className={'vp-chip' + (activeSubKey === o.key ? ' active' : '')} onClick={() => { applySubtitleChoice(o.choice); setSubNotice(''); bump() }}>{o.label}</button>
-                ))}
-              </div>
-            )}
-            {!embeddedLoading && embeddedOptions.length === 0 && embeddedTracks.length === 0 && (
-              <div className="vp-panel-note" style={{ marginTop: 4 }}>No subtitle track is embedded in this video file.</div>
-            )}
-            <div className="vp-panel-row" style={{ marginTop: 6 }}>
-              <label className="vp-chip" style={{ cursor: 'pointer' }}>
-                Load subtitle file (.srt/.vtt/.ass/.ssa)
+            <div className="vp-panel-row" style={{ marginTop: 6, flexWrap: 'wrap' }}>
+              <button type="button" className={'vp-chip' + (onlineOpen ? ' active' : '')} onClick={toggleOnlineSearch}>
+                <Globe size={12} style={{ verticalAlign: 'middle' }} /> Search Online Subtitles
+              </button>
+              <label className="vp-chip" style={{ cursor: 'pointer', position: 'relative' }}>
+                Load Subtitle File
                 <input type="file" accept=".srt,.vtt,.ass,.ssa,.txt" style={{ position: 'absolute', opacity: 0, width: 0, height: 0, pointerEvents: 'none' }} onChange={(e) => { handleSubtitleFile(e); bump() }} />
               </label>
-              <button type="button" className={'vp-chip' + (onlineOpen ? ' active' : '')} onClick={toggleOnlineSearch}>
-                <Globe size={12} style={{ verticalAlign: 'middle' }} /> Search online subtitles
-              </button>
+            </div>
+            <div className="vp-panel-row" style={{ marginTop: 6, flexWrap: 'wrap' }}>
+              <span className="vp-panel-title">Select Subtitle Track</span>
+              {allSubOptions.length > 0 ? allSubOptions.map(o => (
+                <button key={o.key} type="button" className={'vp-chip' + (activeSubKey === o.key ? ' active' : '')} onClick={() => { applySubtitleChoice(o.choice); setSubNotice(''); bump() }}>{o.label}</button>
+              )) : (!embeddedLoading && (
+                <span className="vp-panel-note">No embedded or local subtitle track found. Search online or load a subtitle file.</span>
+              ))}
             </div>
             {subNotice && <div className="vp-panel-note" style={{ marginTop: 5, color: '#f0abfc' }}>{subNotice}</div>}
             {onlineOpen && (
               <div className="vp-online-search">
-                {!settings.opensubtitlesApiKey && (
+                {!settings.opensubtitlesApiKey && !settings.opensubtitlesProxyUrl && (
                   <div className="vp-panel-note" style={{ marginBottom: 6 }}>
-                    An OpenSubtitles API key is needed for online search. Add a free key in Settings → Subtitles &amp; lyrics. You can still load a subtitle file above.
+                    An OpenSubtitles API key (or a PLAYORA subtitle proxy URL) is needed for online search. Add it in Settings → Subtitles &amp; lyrics. You can still load a subtitle file above.
                   </div>
                 )}
-                <div className="vp-panel-row">
+                {onlineDetected && (
+                  <div className="vp-panel-note" style={{ marginBottom: 5 }}>Detected from file name: <strong>{onlineDetected}</strong>. Correct the fields below if needed, then press Search.</div>
+                )}
+                <div className="vp-panel-row" style={{ flexWrap: 'wrap' }}>
                   <input className="vp-input" placeholder="Movie or series name" value={onlineQuery} onChange={e => setOnlineQuery(e.target.value)} aria-label="Subtitle search title" />
+                  <input className="vp-input" style={{ width: 76 }} type="number" min={1900} max={2035} placeholder="Year" value={onlineYear} onChange={e => setOnlineYear(e.target.value)} aria-label="Release year" />
                   <select className="vp-select" value={onlineLang} onChange={e => setOnlineLang(e.target.value)} aria-label="Subtitle language">
                     <option value="en">English</option><option value="fr">French</option><option value="es">Spanish</option><option value="de">German</option>
                     <option value="pt">Portuguese</option><option value="it">Italian</option><option value="ar">Arabic</option><option value="hi">Hindi</option>
@@ -1312,7 +1394,7 @@ export default function VideoPlayerPage() {
                     <option value="nl">Dutch</option><option value="tr">Turkish</option><option value="pl">Polish</option><option value="sv">Swedish</option>
                   </select>
                 </div>
-                <div className="vp-panel-row" style={{ marginTop: 5 }}>
+                <div className="vp-panel-row" style={{ marginTop: 5, flexWrap: 'wrap' }}>
                   <label className="vp-panel-note" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                     <input type="checkbox" checked={onlineSeries} onChange={e => setOnlineSeries(e.target.checked)} /> Series / episode
                   </label>
@@ -1322,18 +1404,30 @@ export default function VideoPlayerPage() {
                       <input className="vp-input" style={{ width: 66 }} type="number" min={1} placeholder="E" value={onlineEpisode} onChange={e => setOnlineEpisode(e.target.value)} aria-label="Episode" />
                     </>
                   )}
-                  <button type="button" className="vp-chip active" disabled={onlineBusy} onClick={() => void runOnlineSearch()}>
+                  <button type="button" className="vp-chip active" disabled={onlineBusy || !onlineQuery.trim()} onClick={() => void runOnlineSearch()}>
                     <Search size={12} style={{ verticalAlign: 'middle' }} /> {onlineBusy ? 'Searching…' : 'Search'}
                   </button>
+                </div>
+                <div className="vp-panel-note" style={{ marginTop: 4 }}>
+                  {fileHash
+                    ? 'File hash and size are ready. Search uses the hash, title, season, episode, year and language for better matches.'
+                    : 'Search uses the title, season, episode, year and language. On Android the app also reads the file hash of the video for better matches.'}
                 </div>
                 {onlineError && <div className="vp-panel-note" style={{ marginTop: 5, color: '#fca5a5' }}>{onlineError}</div>}
                 {onlineResults.length > 0 && (
                   <div className="vp-online-results">
-                    {onlineResults.slice(0, 12).map(r => (
-                      <button key={r.id} type="button" className="vp-result" disabled={onlineDownloading !== null} onClick={() => void downloadOnline(r)}>
-                        <span className="vp-result-lang">{r.language || 'sub'}</span>
-                        <span className="vp-result-name">{r.release}{r.hearingImpaired ? ' · HI' : ''}</span>
-                        <span className="vp-result-meta">{onlineDownloading === r.fileId ? 'Downloading…' : `${r.downloads} downloads`} <Download size={11} style={{ verticalAlign: 'middle' }} /></span>
+                    <div className="vp-panel-note" style={{ marginBottom: 4 }}>{onlineResults.length} subtitles found. Tap one to download and load it.</div>
+                    {onlineResults.slice(0, 20).map(r => (
+                      <button key={r.id} type="button" className="vp-result" disabled={onlineDownloading !== null} onClick={() => void downloadOnline(r)} style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2, textAlign: 'left' }}>
+                        <span style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                          <span className="vp-result-lang">{r.language}</span>
+                          {r.hearingImpaired && <span className="vp-chip" style={{ padding: '1px 6px', fontSize: 10 }}>HI</span>}
+                          {r.hashMatch && <span className="vp-chip" style={{ padding: '1px 6px', fontSize: 10 }}>Exact file</span>}
+                          <span className="vp-result-name">{r.fileName}</span>
+                        </span>
+                        <span className="vp-result-meta">
+                          {r.release ? r.release + ' · ' : ''}{r.provider} · {r.format}{r.uploadDate ? ' · ' + r.uploadDate.slice(0, 10) : ''} · {onlineDownloading === r.fileId ? 'Downloading…' : `${r.downloads} downloads`} <Download size={11} style={{ verticalAlign: 'middle' }} />
+                        </span>
                       </button>
                     ))}
                   </div>

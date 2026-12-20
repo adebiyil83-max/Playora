@@ -255,6 +255,8 @@ export interface AppSettings {
   /** Optional OpenSubtitles account. Some downloads require a logged-in account. */
   opensubtitlesUsername: string
   opensubtitlesPassword: string
+  /** Optional PLAYORA subtitle proxy base URL. The proxy adds the OpenSubtitles Api-Key on the server. */
+  opensubtitlesProxyUrl: string
   /** Preferred subtitle search language (ISO 639-1, for example en). */
   subtitleSearchLanguage: string
 }

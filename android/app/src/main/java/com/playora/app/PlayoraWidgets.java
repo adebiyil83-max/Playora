@@ -98,7 +98,7 @@ public class PlayoraWidgets {
                 conn.setConnectTimeout(6000);
                 conn.setReadTimeout(6000);
                 conn.setInstanceFollowRedirects(true);
-                conn.setRequestProperty("User-Agent", "PLAYORA v4.2.0");
+                conn.setRequestProperty("User-Agent", "PLAYORA v4.3.0");
                 try {
                     if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
                         InputStream in = conn.getInputStream();

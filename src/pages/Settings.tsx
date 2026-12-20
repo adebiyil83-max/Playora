@@ -217,12 +217,18 @@ export default function Settings() {
         <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
           <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 4 }}><KeyRound size={13} style={{ verticalAlign: 'middle' }} /> Online subtitle search (OpenSubtitles.com)</div>
           <div style={{ fontSize: 11, color: 'var(--fg-muted)', lineHeight: 1.5, marginBottom: 8 }}>
-            PLAYORA uses the official OpenSubtitles REST API. OpenSubtitles needs a free API key (consumer key). Create a free account at opensubtitles.com, open your profile → API consumers, and copy the API key here. Search is free; some downloads may need your OpenSubtitles username and password below. The key is stored only on this device.
+            PLAYORA uses the official OpenSubtitles REST API. No API key is built into the app. Two ways to connect: (1) create a free account at opensubtitles.com, open your profile → API consumers, and paste your own API key below (stored only on this device); or (2) set a PLAYORA subtitle proxy URL below. The proxy keeps the key on your server and adds it to requests, which is safer for a public release and higher quotas. Search is free; some downloads need your OpenSubtitles username and password below.
           </div>
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
             <input className="input" type="password" style={{ maxWidth: 260 }} placeholder="OpenSubtitles API key" value={settings.opensubtitlesApiKey || ''} onChange={e => setSettings({ opensubtitlesApiKey: e.target.value.trim() })} aria-label="OpenSubtitles API key" autoComplete="off" />
             <input className="input" style={{ maxWidth: 160 }} placeholder="Username (optional)" value={settings.opensubtitlesUsername || ''} onChange={e => setSettings({ opensubtitlesUsername: e.target.value.trim() })} aria-label="OpenSubtitles username" autoComplete="off" />
             <input className="input" type="password" style={{ maxWidth: 160 }} placeholder="Password (optional)" value={settings.opensubtitlesPassword || ''} onChange={e => setSettings({ opensubtitlesPassword: e.target.value })} aria-label="OpenSubtitles password" autoComplete="off" />
+          </div>
+          <div className="row" style={{ gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+            <input className="input" style={{ maxWidth: 420, width: '100%' }} placeholder="Subtitle proxy URL (optional, for example https://your-server.example/opensubtitles)" value={settings.opensubtitlesProxyUrl || ''} onChange={e => setSettings({ opensubtitlesProxyUrl: e.target.value.trim() })} aria-label="OpenSubtitles subtitle proxy URL" autoComplete="off" />
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--fg-muted)', lineHeight: 1.5, marginTop: 4 }}>
+            Proxy contract: the server accepts the same OpenSubtitles paths (/subtitles, /login, /download), adds the Api-Key header on the server side, and returns the OpenSubtitles JSON unchanged. When the proxy URL is set, PLAYORA does not send an API key from the device.
           </div>
           <div className="row" style={{ gap: 8, marginTop: 8 }}>
             <label style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Default search language</label>
@@ -381,7 +387,7 @@ export default function Settings() {
         <h3 style={{ marginBottom: 8 }}>About</h3>
         <Row label="App"><span>PLAYORA</span></Row>
         <Row label="Tagline"><span>Music. Videos. Your World.</span></Row>
-        <Row label="Version"><span>4.2.0</span></Row>
+        <Row label="Version"><span>4.3.0</span></Row>
         <Row label="Platform"><span>Android app (WebView) and web</span></Row>
       </div>
     </div>

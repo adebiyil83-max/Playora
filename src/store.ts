@@ -63,6 +63,7 @@ const defaultSettings: AppSettings = {
   opensubtitlesApiKey: '',
   opensubtitlesUsername: '',
   opensubtitlesPassword: '',
+  opensubtitlesProxyUrl: '',
   subtitleSearchLanguage: 'en',
 }
 

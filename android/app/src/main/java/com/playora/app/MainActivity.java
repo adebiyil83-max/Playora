@@ -13,6 +13,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.content.res.AssetFileDescriptor;
 import android.content.res.Configuration;
 import android.database.ContentObserver;
 import android.graphics.drawable.Icon;
@@ -132,7 +133,7 @@ public class MainActivity extends AppCompatActivity {
         public void onReceive(Context context, Intent intent) {
             String act = intent != null ? intent.getStringExtra("action") : null;
             if (act == null) return;
-            if ("toggle".equals(act)) dispatchMediaAction(pipPlaying ? "pause" : "play");
+            if ("toggle".equals(act)) dispatchMediaAction("toggle");
             else if ("prev".equals(act)) dispatchMediaAction("prev");
             else if ("next".equals(act)) dispatchMediaAction("next");
         }
@@ -1676,7 +1677,7 @@ public class MainActivity extends AppCompatActivity {
                 conn.setReadTimeout(25000);
                 conn.setInstanceFollowRedirects(true);
                 conn.setRequestMethod(method == null || method.isEmpty() ? "GET" : method.toUpperCase(Locale.US));
-                conn.setRequestProperty("User-Agent", "PLAYORA v4.2.0");
+                conn.setRequestProperty("User-Agent", "PLAYORA v4.3.0");
                 if (headersJson != null && !headersJson.isEmpty()) {
                     try {
                         JSONObject h = new JSONObject(headersJson);
@@ -1743,6 +1744,27 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
+        /** OpenSubtitles movie hash + file size for the current video. Answer goes to window.__playoraHashResult. */
+        @JavascriptInterface
+        public void subtitleFileHash(final String videoUrl, final String requestId) {
+            final String rid = requestId == null ? "" : requestId;
+            try {
+                bgPool.execute(() -> {
+                    String json;
+                    try {
+                        json = computeOpenSubtitlesHash(videoUrl);
+                    } catch (Throwable t) {
+                        Log.w(TAG, "subtitle file hash failed: " + t.getMessage());
+                        json = "{}";
+                    }
+                    evalJs("window.__playoraHashResult && window.__playoraHashResult("
+                            + JSONObject.quote(rid) + ", " + JSONObject.quote(json) + ")");
+                });
+            } catch (Throwable t) {
+                evalJs("window.__playoraHashResult && window.__playoraHashResult(" + JSONObject.quote(rid) + ", \"{}\")");
+            }
+        }
+
         /** Turn the system Picture-in-Picture window on or off for the current video. */
         @JavascriptInterface
         public void setPipEnabled(final boolean enabled, final int width, final int height) {
@@ -1793,6 +1815,127 @@ public class MainActivity extends AppCompatActivity {
                 Log.w(TAG, "updateWidget failed", t);
             }
         }
+    }
+
+    /**
+     * OpenSubtitles movie hash: sum of the first and last 64 KiB as little-endian 64-bit
+     * numbers, printed as 16 hex digits. File size goes with it (moviebytesize).
+     */
+    private String computeOpenSubtitlesHash(String videoUrl) {
+        JSONObject out = new JSONObject();
+        try {
+            Uri uri = resolveMediaUri(videoUrl);
+            if (uri == null) return out.toString();
+            long size = -1;
+            String scheme = uri.getScheme();
+            if ("file".equals(scheme)) {
+                File f = new File(uri.getPath());
+                if (f.exists() && f.isFile()) {
+                    size = f.length();
+                    if (size >= 65536L * 2) {
+                        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r")) {
+                            long h = hashTwoBlocks(raf, size);
+                            out.put("hash", String.format(Locale.US, "%016x", h));
+                            out.put("size", size);
+                        }
+                    }
+                    return out.toString();
+                }
+                return out.toString();
+            }
+            AssetFileDescriptor afd = null;
+            try {
+                afd = getContentResolver().openAssetFileDescriptor(uri, "r");
+                if (afd != null && afd.getLength() >= 0) size = afd.getLength();
+            } catch (Throwable t) { /* some providers do not support descriptors */ }
+            if (size < 0) {
+                Cursor c = null;
+                try {
+                    c = getContentResolver().query(uri, new String[]{ OpenableColumns.SIZE }, null, null, null);
+                    if (c != null && c.moveToFirst()) {
+                        int idx = c.getColumnIndex(OpenableColumns.SIZE);
+                        if (idx >= 0 && !c.isNull(idx)) size = c.getLong(idx);
+                    }
+                } catch (Throwable t) { /* ignore */ } finally { try { if (c != null) c.close(); } catch (Throwable t) { } }
+            }
+            if (size < 65536 * 2) {
+                try { if (afd != null) afd.close(); } catch (Throwable t) { }
+                return out.toString();
+            }
+            long sum = 0;
+            InputStream first = null;
+            InputStream last = null;
+            try {
+                if (afd != null) {
+                    first = afd.createInputStream();
+                } else {
+                    first = getContentResolver().openInputStream(uri);
+                }
+                if (first == null) return out.toString();
+                sum += sumBlock(first);
+                if (afd != null) {
+                    last = afd.createInputStream();
+                } else {
+                    last = getContentResolver().openInputStream(uri);
+                }
+                if (last != null) {
+                    long skip = size - 65536;
+                    long left = skip;
+                    while (left > 0) {
+                        long s = last.skip(left);
+                        if (s <= 0) break;
+                        left -= s;
+                    }
+                    sum += sumBlock(last);
+                }
+            } finally {
+                try { if (first != null) first.close(); } catch (Throwable t) { }
+                try { if (last != null) last.close(); } catch (Throwable t) { }
+                try { if (afd != null) afd.close(); } catch (Throwable t) { }
+            }
+            out.put("hash", String.format(Locale.US, "%016x", sum));
+            out.put("size", size);
+        } catch (Throwable t) {
+            Log.w(TAG, "openSubtitles hash failed: " + t.getMessage());
+        }
+        return out.toString();
+    }
+
+    private static long sumBlock(InputStream in) throws java.io.IOException {
+        byte[] buf = new byte[65536];
+        int off = 0;
+        while (off < buf.length) {
+            int n = in.read(buf, off, buf.length - off);
+            if (n <= 0) break;
+            off += n;
+        }
+        long sum = 0;
+        for (int i = 0; i + 8 <= off; i += 8) {
+            long v = 0;
+            for (int b = 7; b >= 0; b--) v = (v << 8) | (buf[i + b] & 0xffL);
+            sum += v;
+        }
+        return sum;
+    }
+
+    private static long hashTwoBlocks(java.io.RandomAccessFile raf, long size) throws java.io.IOException {
+        byte[] buf = new byte[65536];
+        raf.seek(0);
+        raf.readFully(buf, 0, 65536);
+        long sum = 0;
+        for (int i = 0; i < 65536; i += 8) {
+            long v = 0;
+            for (int b = 7; b >= 0; b--) v = (v << 8) | (buf[i + b] & 0xffL);
+            sum += v;
+        }
+        raf.seek(Math.max(0, size - 65536));
+        raf.readFully(buf, 0, 65536);
+        for (int i = 0; i < 65536; i += 8) {
+            long v = 0;
+            for (int b = 7; b >= 0; b--) v = (v << 8) | (buf[i + b] & 0xffL);
+            sum += v;
+        }
+        return sum;
     }
 
     /** Find .srt/.vtt/.ass/.ssa files in the same folder as each video (best effort). */

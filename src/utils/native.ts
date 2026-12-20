@@ -101,6 +101,8 @@ export interface PlayoraNativeBridge {
   httpRequest?: (method: string, url: string, headersJson: string, body: string) => string
   /** Android: extract embedded subtitle tracks (MKV/MP4/WebM) as cues. Answer goes to window.__playoraSubsResult. */
   startExtractSubtitles?: (videoUrl: string, requestId: string) => void
+  /** Android: OpenSubtitles movie hash and file size. Answer goes to window.__playoraHashResult. */
+  subtitleFileHash?: (videoUrl: string, requestId: string) => void
   /** Android: turn the system Picture-in-Picture window on or off for the current video. */
   setPipEnabled?: (enabled: boolean, width: number, height: number) => void
   /** Android: open the system Picture-in-Picture window now. */
@@ -378,6 +380,49 @@ export async function httpRequest(method: string, url: string, headers: Record<s
 export async function httpGetText(url: string, headers: Record<string, string> = {}): Promise<string> {
   const res = await httpRequest('GET', url, headers)
   return res.status >= 200 && res.status < 300 ? res.body : ''
+}
+
+export interface NativeSubtitleHash { hash: string; size: number }
+let hashSeq = 0
+const hashWaiters = new Map<string, (v: NativeSubtitleHash | null) => void>()
+
+/**
+ * OpenSubtitles movie hash + file size for a video URL (Android only).
+ * The hash is the little-endian sum of the first and last 64 KiB of the file.
+ */
+export function nativeSubtitleHash(url: string): Promise<NativeSubtitleHash | null> {
+  const n = getNative()
+  if (!n || typeof n.subtitleFileHash !== 'function' || !url) return Promise.resolve(null)
+  const w = window as any
+  if (typeof w.__playoraHashResult !== 'function') {
+    w.__playoraHashResult = (id: string, raw: string | null) => {
+      const fn = hashWaiters.get(id)
+      if (!fn) return
+      hashWaiters.delete(id)
+      let out: NativeSubtitleHash | null = null
+      try {
+        const v = typeof raw === 'string' ? JSON.parse(raw) : null
+        if (v && typeof v.hash === 'string' && v.hash.length === 16 && typeof v.size === 'number' && v.size > 0) {
+          out = { hash: v.hash.toLowerCase(), size: v.size }
+        }
+      } catch { out = null }
+      fn(out)
+    }
+  }
+  return new Promise((resolve) => {
+    const id = 'hash-' + (++hashSeq) + '-' + Date.now()
+    let done = false
+    const finish = (v: NativeSubtitleHash | null) => {
+      if (done) return
+      done = true
+      window.clearTimeout(timer)
+      hashWaiters.delete(id)
+      resolve(v)
+    }
+    const timer = window.setTimeout(() => finish(null), 15000)
+    hashWaiters.set(id, finish)
+    try { n.subtitleFileHash!(url, id) } catch { finish(null) }
+  })
 }
 
 export function nativeSetPipEnabled(enabled: boolean, width = 16, height = 9): void {

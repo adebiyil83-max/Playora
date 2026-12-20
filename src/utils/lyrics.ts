@@ -6,7 +6,7 @@ import { httpGetText } from './native'
 export interface LyricLine { time: number | null; text: string }
 export interface LyricsResult { lines: LyricLine[]; synced: boolean; source: string; name?: string }
 
-const USER_AGENT = 'PLAYORA v4.2.0 (Android music and video player)'
+const USER_AGENT = 'PLAYORA v4.3.0 (Android music and video player)'
 
 /** Parse LRC or plain text lyrics. Handles multiple time tags on one line and [mm:ss.xx] / [mm:ss.xxx]. */
 export function parseLyrics(text: string): { lines: LyricLine[]; synced: boolean } {

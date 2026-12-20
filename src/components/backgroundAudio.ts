@@ -32,6 +32,7 @@ function handleAction(action: string) {
   if (!cur) return
   try {
     if (action === 'play') cur.audio.play().catch(() => {})
+    else if (action === 'toggle') { if (cur.audio.paused) cur.audio.play().catch(() => {}); else cur.audio.pause() }
     else if (action === 'pause') cur.audio.pause()
     else if (action === 'next' && cur.nextId) {
       const id = cur.nextId
