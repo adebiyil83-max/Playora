@@ -16,9 +16,13 @@ import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.util.Base64;
+import android.util.Log;
 import android.util.Size;
+import android.view.ViewGroup;
+import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -52,7 +56,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -62,8 +69,18 @@ public class MainActivity extends AppCompatActivity {
     private static final String PERM_SELECTED = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED";
     private static final String PERM_STORAGE = "android.permission.READ_EXTERNAL_STORAGE";
 
+    private static final String TAG = "PLAYORA";
+
     private WebView webView;
     private ValueCallback<Uri[]> fileCallback;
+
+    // Background pool: MediaStore scans and thumbnails must never run on the UI or JS thread.
+    private final AtomicInteger bgIds = new AtomicInteger(0);
+    private final ExecutorService bgPool = Executors.newFixedThreadPool(2, r -> {
+        Thread t = new Thread(r, "playora-bg-" + bgIds.incrementAndGet());
+        t.setDaemon(true);
+        return t;
+    });
 
     // Loopback HTTP server that streams content:// media to the WebView with Range support.
     private int mediaPort = 0;
@@ -90,17 +107,42 @@ public class MainActivity extends AppCompatActivity {
                 }
             });
 
-    private final List<CountDownLatch> permLatches = Collections.synchronizedList(new ArrayList<>());
+    private final Object permLock = new Object();
+    private final List<String> pendingPermKinds = new ArrayList<>();
     private boolean permRequestInFlight = false;
 
     private final ActivityResultLauncher<String[]> permissionLauncher =
             registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), result -> {
-                permRequestInFlight = false;
-                synchronized (permLatches) {
-                    for (CountDownLatch l : permLatches) l.countDown();
-                    permLatches.clear();
+                List<String> kinds;
+                synchronized (permLock) {
+                    permRequestInFlight = false;
+                    kinds = new ArrayList<>(pendingPermKinds);
+                    pendingPermKinds.clear();
+                }
+                Log.i(TAG, "permission dialog result: " + result);
+                for (String kind : kinds) {
+                    boolean allowed;
+                    try { allowed = mediaAllowed(kind); } catch (Throwable t) { allowed = false; }
+                    evalJs("window.__playoraPermissionResult && window.__playoraPermissionResult("
+                            + JSONObject.quote(kind) + ", " + allowed + ")");
                 }
             });
+
+    /** Runs JavaScript on the UI thread. Never throws. */
+    private void evalJs(final String js) {
+        try {
+            runOnUiThread(() -> {
+                try {
+                    WebView w = webView;
+                    if (w != null) w.evaluateJavascript(js, null);
+                } catch (Throwable t) {
+                    Log.e(TAG, "evaluateJavascript failed", t);
+                }
+            });
+        } catch (Throwable t) {
+            Log.e(TAG, "evalJs failed", t);
+        }
+    }
 
     private String pendingTreeUri;
     private String pendingTreeName;
@@ -137,6 +179,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Log.i(TAG, "onCreate sdk=" + Build.VERSION.SDK_INT + " release=" + Build.VERSION.RELEASE);
         setContentView(R.layout.activity_main);
         webView = findViewById(R.id.webview);
 
@@ -165,10 +208,37 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 // Keep running even if a sub-resource fails.
+                Log.w(TAG, "WebView resource error: " + request.getUrl());
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                // WebView renderer crashed or was killed. Keep the app alive and reload the UI.
+                Log.e(TAG, "WebView renderer gone, didCrash=" + (detail != null && detail.didCrash()));
+                try {
+                    if (webView != null) {
+                        ViewGroup parent = (ViewGroup) webView.getParent();
+                        if (parent != null) parent.removeView(webView);
+                        webView.destroy();
+                        webView = null;
+                    }
+                    recreate();
+                } catch (Throwable t) {
+                    Log.e(TAG, "WebView restart failed", t);
+                }
+                return true;
             }
         });
 
         webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage message) {
+                if (message != null) {
+                    Log.i(TAG + "/JS", message.message() + " (" + message.sourceId() + ":" + message.lineNumber() + ")");
+                }
+                return true;
+            }
+
             @Override
             public void onPermissionRequest(PermissionRequest request) {
                 runOnUiThread(() -> request.grant(request.getResources()));
@@ -194,7 +264,11 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        webView.loadUrl("file:///android_asset/index.html");
+        try {
+            webView.loadUrl("file:///android_asset/index.html");
+        } catch (Throwable t) {
+            Log.e(TAG, "loadUrl failed", t);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -284,6 +358,7 @@ public class MainActivity extends AppCompatActivity {
             ServerSocket ss = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
             mediaSocket = ss;
             mediaPort = ss.getLocalPort();
+            Log.i(TAG, "media server on 127.0.0.1:" + mediaPort);
             Thread t = new Thread(() -> {
                 while (!ss.isClosed()) {
                     try {
@@ -298,7 +373,8 @@ public class MainActivity extends AppCompatActivity {
             });
             t.setDaemon(true);
             t.start();
-        } catch (Exception e) {
+        } catch (Throwable t) {
+            Log.e(TAG, "media server start failed", t);
             mediaPort = 0;
         }
     }
@@ -616,36 +692,75 @@ public class MainActivity extends AppCompatActivity {
         public String platform() { return "android"; }
 
         @JavascriptInterface
-        public boolean requestMediaPermission(String kind) {
-            List<String> perms = permsFor(kind);
-            if (allGranted(perms) || isLimitedVisual(kind)) return true;
-            final List<String> req = new ArrayList<>(perms);
-            CountDownLatch latch = new CountDownLatch(1);
-            boolean launch = false;
-            synchronized (permLatches) {
-                permLatches.add(latch);
-                if (!permRequestInFlight) {
-                    permRequestInFlight = true;
-                    launch = true;
-                }
-            }
-            if (launch) {
-                runOnUiThread(() -> {
-                    try {
-                        permissionLauncher.launch(req.toArray(new String[0]));
-                    } catch (Exception e) {
-                        permRequestInFlight = false;
-                        synchronized (permLatches) {
-                            for (CountDownLatch l : permLatches) l.countDown();
-                            permLatches.clear();
-                        }
-                    }
-                });
-            }
+        public boolean hasMediaPermission(String kind) {
             try {
-                latch.await(120, TimeUnit.SECONDS);
-            } catch (Exception e) { }
-            return allGranted(perms) || isLimitedVisual(kind);
+                return mediaAllowed(kind);
+            } catch (Throwable t) {
+                Log.e(TAG, "hasMediaPermission failed", t);
+                return false;
+            }
+        }
+
+        /**
+         * Opens the Android permission dialog (when needed) and returns at once.
+         * The answer is sent later to window.__playoraPermissionResult(kind, allowed).
+         * This method never waits, so the WebView thread and the screen stay responsive.
+         */
+        @JavascriptInterface
+        public void launchMediaPermission(String kind) {
+            try {
+                final String k = kind == null ? "all" : kind;
+                if (mediaAllowed(k)) {
+                    evalJs("window.__playoraPermissionResult && window.__playoraPermissionResult("
+                            + JSONObject.quote(k) + ", true)");
+                    return;
+                }
+                final List<String> req = new ArrayList<>(permsFor(k));
+                boolean launch = false;
+                synchronized (permLock) {
+                    if (!pendingPermKinds.contains(k)) pendingPermKinds.add(k);
+                    if (!permRequestInFlight) {
+                        permRequestInFlight = true;
+                        launch = true;
+                    }
+                }
+                if (launch) {
+                    runOnUiThread(() -> {
+                        try {
+                            Log.i(TAG, "launching permission dialog: " + req);
+                            permissionLauncher.launch(req.toArray(new String[0]));
+                        } catch (Throwable t) {
+                            Log.e(TAG, "permission dialog failed", t);
+                            List<String> kinds;
+                            synchronized (permLock) {
+                                permRequestInFlight = false;
+                                kinds = new ArrayList<>(pendingPermKinds);
+                                pendingPermKinds.clear();
+                            }
+                            for (String pk : kinds) {
+                                boolean allowed;
+                                try { allowed = mediaAllowed(pk); } catch (Throwable t2) { allowed = false; }
+                                evalJs("window.__playoraPermissionResult && window.__playoraPermissionResult("
+                                        + JSONObject.quote(pk) + ", " + allowed + ")");
+                            }
+                        }
+                    });
+                }
+            } catch (Throwable t) {
+                Log.e(TAG, "launchMediaPermission failed", t);
+            }
+        }
+
+        /** Older web bundles call this. It is non-blocking and returns the current status. */
+        @JavascriptInterface
+        public boolean requestMediaPermission(String kind) {
+            try {
+                if (!mediaAllowed(kind)) launchMediaPermission(kind);
+                return mediaAllowed(kind);
+            } catch (Throwable t) {
+                Log.e(TAG, "requestMediaPermission failed", t);
+                return false;
+            }
         }
 
         @JavascriptInterface
@@ -664,6 +779,58 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public String scanMediaStore(String kind) {
+            try {
+                return scanMediaStoreJson(kind);
+            } catch (Throwable t) {
+                Log.e(TAG, "scanMediaStore failed", t);
+                try {
+                    JSONObject out = new JSONObject();
+                    out.put("items", new JSONArray());
+                    out.put("error", "scan_failed");
+                    out.put("diagnostics", new JSONObject());
+                    return out.toString();
+                } catch (Exception e) {
+                    return "{\"items\":[],\"error\":\"scan_failed\"}";
+                }
+            }
+        }
+
+        /** Runs the MediaStore scan on a background thread and returns at once. */
+        @JavascriptInterface
+        public void startScanMediaStore(final String kind, final String requestId) {
+            final String rid = requestId == null ? "" : requestId;
+            Log.i(TAG, "scan requested kind=" + kind);
+            try {
+                bgPool.execute(() -> {
+                    String json;
+                    try {
+                        long t0 = System.currentTimeMillis();
+                        json = scanMediaStoreJson(kind);
+                        Log.i(TAG, "scan done kind=" + kind + " in " + (System.currentTimeMillis() - t0) + " ms");
+                    } catch (Throwable t) {
+                        Log.e(TAG, "scan failed kind=" + kind, t);
+                        try {
+                            JSONObject out = new JSONObject();
+                            out.put("items", new JSONArray());
+                            out.put("error", "scan_failed: " + t.getClass().getSimpleName());
+                            out.put("diagnostics", new JSONObject());
+                            json = out.toString();
+                        } catch (Exception e) {
+                            json = "{\"items\":[],\"error\":\"scan_failed\"}";
+                        }
+                    }
+                    evalJs("window.__playoraScanResult && window.__playoraScanResult("
+                            + JSONObject.quote(rid) + ", " + JSONObject.quote(json) + ")");
+                });
+            } catch (Throwable t) {
+                Log.e(TAG, "could not start scan thread", t);
+                evalJs("window.__playoraScanResult && window.__playoraScanResult("
+                        + JSONObject.quote(rid)
+                        + ", \"{\\\"items\\\":[],\\\"error\\\":\\\"scan_busy\\\"}\")");
+            }
+        }
+
+        private String scanMediaStoreJson(String kind) {
             JSONObject out = new JSONObject();
             JSONArray items = new JSONArray();
             JSONArray errors = new JSONArray();
@@ -853,32 +1020,32 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public String getMediaThumbnail(String uriStr) {
-            if (uriStr == null || uriStr.isEmpty()) return null;
-            Bitmap bmp = null;
             try {
-                Uri uri = Uri.parse(uriStr);
-                if (Build.VERSION.SDK_INT >= 29) {
-                    try {
-                        bmp = getContentResolver().loadThumbnail(uri, new Size(320, 180), null);
-                    } catch (Exception e) { bmp = null; }
-                }
-                if (bmp == null) {
-                    try {
-                        String idStr = uri.getLastPathSegment();
-                        if (idStr != null) {
-                            long id = Long.parseLong(idStr);
-                            bmp = MediaStore.Video.Thumbnails.getThumbnail(getContentResolver(), id,
-                                    MediaStore.Video.Thumbnails.MINI_KIND, null);
-                        }
-                    } catch (Exception e) { bmp = null; }
-                }
-                if (bmp == null) return null;
-                ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                bmp.compress(Bitmap.CompressFormat.JPEG, 78, bos);
-                try { bmp.recycle(); } catch (Exception e) { }
-                return "data:image/jpeg;base64," + Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP);
-            } catch (Exception e) {
+                return thumbnailDataUrl(uriStr);
+            } catch (Throwable t) {
+                Log.e(TAG, "getMediaThumbnail failed", t);
                 return null;
+            }
+        }
+
+        /** Builds a small thumbnail on a background thread and returns at once. */
+        @JavascriptInterface
+        public void startMediaThumbnail(final String uriStr, final String requestId) {
+            final String rid = requestId == null ? "" : requestId;
+            try {
+                bgPool.execute(() -> {
+                    String data = null;
+                    try {
+                        data = thumbnailDataUrl(uriStr);
+                    } catch (Throwable t) {
+                        Log.w(TAG, "thumbnail failed: " + t.getClass().getSimpleName() + " " + t.getMessage());
+                    }
+                    evalJs("window.__playoraThumbResult && window.__playoraThumbResult("
+                            + JSONObject.quote(rid) + ", " + (data == null ? "null" : JSONObject.quote(data)) + ")");
+                });
+            } catch (Throwable t) {
+                Log.e(TAG, "could not start thumbnail thread", t);
+                evalJs("window.__playoraThumbResult && window.__playoraThumbResult(" + JSONObject.quote(rid) + ", null)");
             }
         }
 
@@ -917,6 +1084,37 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private String thumbnailDataUrl(String uriStr) {
+        if (uriStr == null || uriStr.isEmpty()) return null;
+        Bitmap bmp = null;
+        try {
+            Uri uri = Uri.parse(uriStr);
+            if (Build.VERSION.SDK_INT >= 29) {
+                try {
+                    bmp = getContentResolver().loadThumbnail(uri, new Size(240, 135), null);
+                } catch (Exception e) { bmp = null; }
+            }
+            if (bmp == null) {
+                try {
+                    String idStr = uri.getLastPathSegment();
+                    if (idStr != null) {
+                        long id = Long.parseLong(idStr);
+                        bmp = MediaStore.Video.Thumbnails.getThumbnail(getContentResolver(), id,
+                                MediaStore.Video.Thumbnails.MINI_KIND, null);
+                    }
+                } catch (Exception e) { bmp = null; }
+            }
+            if (bmp == null) return null;
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            bmp.compress(Bitmap.CompressFormat.JPEG, 62, bos);
+            try { bmp.recycle(); } catch (Exception e) { }
+            return "data:image/jpeg;base64," + Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP);
+        } catch (Throwable t) {
+            Log.w(TAG, "thumbnail build failed: " + t.getMessage());
+            return null;
+        }
+    }
+
     private String mediaUrl(String uri) {
         if (uri == null) return null;
         if (!uri.startsWith("content://")) return uri;
@@ -940,9 +1138,12 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        Log.i(TAG, "onDestroy");
         try { if (mediaSocket != null) mediaSocket.close(); } catch (Exception e) { }
+        try { bgPool.shutdownNow(); } catch (Exception e) { }
         if (webView != null) {
             webView.destroy();
+            webView = null;
         }
         super.onDestroy();
     }

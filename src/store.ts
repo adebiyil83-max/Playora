@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { persist } from 'zustand/middleware'
+import { persist, createJSONStorage } from 'zustand/middleware'
 import type {
   Track, VideoItem, Playlist, AppSettings, PlayerState, Collection, WatchlistItem, DeviceRoot, SavedQueue,
   PlaybackProfile, VideoBookmark, NetworkServer, SmartCollection, SmartRule, ListeningMode, PlaybackSchedule,
@@ -220,6 +220,15 @@ interface AppState {
 interface PlayEvent { id: string; kind: 'audio' | 'video'; ts: number }
 
 const uid = () => Math.random().toString(36).slice(2) + Date.now().toString(36)
+
+// Storage that never throws (for example when the browser storage quota is full).
+const safeStorage = {
+  getItem: (name: string) => { try { return localStorage.getItem(name) } catch { return null } },
+  setItem: (name: string, value: string) => {
+    try { localStorage.setItem(name, value) } catch (e) { console.warn('PLAYORA: could not save library', e) }
+  },
+  removeItem: (name: string) => { try { localStorage.removeItem(name) } catch { /* ignore */ } },
+}
 
 function snapshotModeSettings(s: AppSettings): Partial<AppSettings> {
   const out: Partial<AppSettings> = {}
@@ -628,8 +637,12 @@ export const useStore = create<AppState>()(
     {
       name: 'playora-store',
       version: 2,
+      storage: createJSONStorage(() => safeStorage),
       partialize: (s) => ({
-        tracks: s.tracks, videos: s.videos, playlists: s.playlists,
+        tracks: s.tracks,
+        // Device video thumbnails can be large. Keep them in memory only; they are rebuilt on the next scan.
+        videos: s.videos.map(v => (v.source === 'device' && v.thumbnail && v.thumbnail.startsWith('data:') ? { ...v, thumbnail: null } : v)),
+        playlists: s.playlists,
         collections: s.collections, watchlist: s.watchlist, playHistory: s.playHistory,
         deviceRoots: s.deviceRoots, savedQueues: s.savedQueues, playbackProfiles: s.playbackProfiles,
         videoBookmarks: s.videoBookmarks, networkServers: s.networkServers,

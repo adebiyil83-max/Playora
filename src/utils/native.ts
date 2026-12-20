@@ -48,6 +48,14 @@ export interface PlayoraNativeBridge {
   platform?: 'android' | 'ios'
   /** Android: request READ_MEDIA_AUDIO / READ_MEDIA_VIDEO (or storage) at the moment it is needed. */
   requestMediaPermission?: (kind: 'audio' | 'video' | 'all') => Promise<boolean> | boolean
+  /** Android: current permission status without showing a dialog. */
+  hasMediaPermission?: (kind: 'audio' | 'video' | 'all') => Promise<boolean> | boolean
+  /** Android: open the permission dialog and return at once; the answer comes to window.__playoraPermissionResult. */
+  launchMediaPermission?: (kind: 'audio' | 'video' | 'all') => void
+  /** Android: run a MediaStore scan on a background thread; the JSON answer comes to window.__playoraScanResult. */
+  startScanMediaStore?: (kind: 'audio' | 'video', requestId: string) => void
+  /** Android: build a thumbnail on a background thread; the data URL comes to window.__playoraThumbResult. */
+  startMediaThumbnail?: (uri: string, requestId: string) => void
   /** Android: query MediaStore for audio or video files. Returns a JSON string or an array. */
   queryMediaStore?: (kind: 'audio' | 'video') => Promise<string | NativeMediaItem[]> | string | NativeMediaItem[]
   /** Android: scan MediaStore and return { items, error, diagnostics } as JSON. */
@@ -127,11 +135,101 @@ function parseList(raw: unknown): NativeMediaItem[] {
   return []
 }
 
-export const nativeRequestPermission = (kind: 'audio' | 'video' | 'all' = 'all') => call<boolean>('requestMediaPermission', kind)
+let nativeReqSeq = 0
+const scanWaiters = new Map<string, (raw: string | null) => void>()
+const thumbWaiters = new Map<string, (raw: string | null) => void>()
+
+function ensureNativeCallbacks() {
+  const w = window as any
+  if (typeof w.__playoraScanResult !== 'function') {
+    w.__playoraScanResult = (id: string, raw: string) => {
+      const fn = scanWaiters.get(id)
+      if (fn) { scanWaiters.delete(id); fn(typeof raw === 'string' ? raw : null) }
+    }
+  }
+  if (typeof w.__playoraThumbResult !== 'function') {
+    w.__playoraThumbResult = (id: string, raw: string | null) => {
+      const fn = thumbWaiters.get(id)
+      if (fn) { thumbWaiters.delete(id); fn(typeof raw === 'string' ? raw : null) }
+    }
+  }
+}
+
+/**
+ * Ask for media permission without blocking the screen. Uses the async Android bridge when
+ * present (dialog answer arrives through window.__playoraPermissionResult), with a polling
+ * fallback and a timeout so no caller can hang.
+ */
+export async function nativeRequestPermission(kind: 'audio' | 'video' | 'all' = 'all'): Promise<boolean> {
+  const n = getNative()
+  if (!n) return false
+  if (typeof n.hasMediaPermission === 'function' && typeof n.launchMediaPermission === 'function') {
+    try {
+      if (await n.hasMediaPermission(kind)) return true
+    } catch { /* continue and ask */ }
+    return new Promise<boolean>((resolve) => {
+      let settled = false
+      let poll = 0
+      let timeout = 0
+      const finish = (ok: boolean) => {
+        if (settled) return
+        settled = true
+        window.clearInterval(poll)
+        window.clearTimeout(timeout)
+        resolve(ok)
+      }
+      const w = window as any
+      w.__playoraPermissionResult = (k: string, allowed: boolean) => {
+        if (k === kind || kind === 'all' || k === 'all') finish(!!allowed)
+      }
+      poll = window.setInterval(async () => {
+        try {
+          if (await n.hasMediaPermission!(kind)) finish(true)
+        } catch { /* ignore */ }
+      }, 700)
+      timeout = window.setTimeout(() => finish(false), 180000)
+      try {
+        n.launchMediaPermission!(kind)
+      } catch {
+        finish(false)
+      }
+    })
+  }
+  const ok = await call<boolean>('requestMediaPermission', kind)
+  return ok === true
+}
+
 export const nativeQueryMediaStore = async (kind: 'audio' | 'video') => parseList(await call<string | NativeMediaItem[]>('queryMediaStore', kind))
 
 export const nativeOpenSettings = () => call<void>('openAppSettings')
-export const nativeMediaThumbnail = (uri: string) => call<string>('getMediaThumbnail', uri)
+
+/** Real thumbnail data URL. Runs on a native background thread when the new bridge exists. */
+export async function nativeMediaThumbnail(uri: string): Promise<string | null> {
+  const n = getNative()
+  if (n && typeof n.startMediaThumbnail === 'function') {
+    ensureNativeCallbacks()
+    return new Promise<string | null>((resolve) => {
+      const id = 't-' + (++nativeReqSeq) + '-' + Date.now()
+      let done = false
+      const finish = (raw: string | null) => {
+        if (done) return
+        done = true
+        window.clearTimeout(timer)
+        thumbWaiters.delete(id)
+        resolve(typeof raw === 'string' && raw.startsWith('data:image') ? raw : null)
+      }
+      const timer = window.setTimeout(() => finish(null), 30000)
+      thumbWaiters.set(id, finish)
+      try {
+        n.startMediaThumbnail!(uri, id)
+      } catch {
+        finish(null)
+      }
+    })
+  }
+  const raw = await call<string>('getMediaThumbnail', uri)
+  return typeof raw === 'string' && raw.startsWith('data:image') ? raw : null
+}
 
 export async function nativeGetDiagnostics(): Promise<NativeScanDiagnostics | null> {
   const raw = await call<string>('getMediaDiagnostics')
@@ -142,21 +240,50 @@ export async function nativeGetDiagnostics(): Promise<NativeScanDiagnostics | nu
   } catch { return null }
 }
 
-/** Fresh MediaStore scan. Uses the detailed scanMediaStore bridge when available. */
+function parseScanResult(raw: string | null): NativeScanResult | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null
+  try {
+    const v = JSON.parse(raw)
+    const items = Array.isArray(v?.items) ? (v.items as NativeMediaItem[]) : []
+    const error = typeof v?.error === 'string' ? v.error : ''
+    const diagnostics = v?.diagnostics && typeof v.diagnostics === 'object' ? (v.diagnostics as NativeScanDiagnostics) : null
+    return { items, error, diagnostics }
+  } catch {
+    return null
+  }
+}
+
+/** Fresh MediaStore scan. Runs on a native background thread when the new bridge exists. */
 export async function nativeScanMedia(kind: 'audio' | 'video'): Promise<NativeScanResult> {
+  const n = getNative()
+  if (n && typeof n.startScanMediaStore === 'function') {
+    ensureNativeCallbacks()
+    const raw = await new Promise<string | null>((resolve) => {
+      const id = kind + '-' + (++nativeReqSeq) + '-' + Date.now()
+      let done = false
+      const finish = (v: string | null) => {
+        if (done) return
+        done = true
+        window.clearTimeout(timer)
+        scanWaiters.delete(id)
+        resolve(v)
+      }
+      const timer = window.setTimeout(() => finish(null), 90000)
+      scanWaiters.set(id, finish)
+      try {
+        n.startScanMediaStore!(kind, id)
+      } catch {
+        finish(null)
+      }
+    })
+    const parsed = parseScanResult(raw)
+    if (parsed) return parsed
+    return { items: [], error: 'scan_timeout', diagnostics: null }
+  }
   if (hasNative('scanMediaStore')) {
     const raw = await call<string>('scanMediaStore', kind)
-    if (typeof raw === 'string' && raw.trim()) {
-      try {
-        const v = JSON.parse(raw)
-        const items = Array.isArray(v?.items) ? (v.items as NativeMediaItem[]) : []
-        return {
-          items,
-          error: typeof v?.error === 'string' ? v.error : '',
-          diagnostics: v?.diagnostics && typeof v.diagnostics === 'object' ? (v.diagnostics as NativeScanDiagnostics) : null,
-        }
-      } catch { /* fall through */ }
-    }
+    const parsed = parseScanResult(typeof raw === 'string' ? raw : null)
+    if (parsed) return parsed
   }
   // Older shell without scanMediaStore
   const items = parseList(await call<string | NativeMediaItem[]>('queryMediaStore', kind))

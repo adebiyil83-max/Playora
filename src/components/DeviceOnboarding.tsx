@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { useStore } from '../store'
 import { addFolderRootInteractive, addSessionRoot, supportsDirPicker } from '../utils/device'
+import { nativeMediaSupported } from '../utils/nativeMedia'
 import { FolderOpen, FileAudio, ShieldCheck, X } from 'lucide-react'
 
 // First-run explanation of media access. Shown once, before any folder request.
@@ -12,7 +13,8 @@ export default function DeviceOnboarding() {
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
 
-  if (onboarded) return null
+  // In the Android app the media library is scanned directly, so no browser folder dialog is needed.
+  if (onboarded || nativeMediaSupported()) return null
 
   const close = () => setSettings({ deviceOnboarded: true })
 

@@ -7,6 +7,7 @@ export default function MediaAutoScanner() {
 
   const scan = async () => {
     if (!nativeMediaSupported()) return
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
     if (running.current) return
     // throttle: at most once every 30s
     if (Date.now() - lastRun.current < 30000) return
@@ -18,14 +19,15 @@ export default function MediaAutoScanner() {
   }
 
   useEffect(() => {
-    // initial scan on mount: detects music and videos that already exist on the phone
-    void scan()
+    // initial scan: wait a moment so the home screen is drawn and touch input works first
+    const startTimer = window.setTimeout(() => { void scan() }, 1200)
     const onVis = () => { if (document.visibilityState === 'visible') void scan() }
     document.addEventListener('visibilitychange', onVis)
     window.addEventListener('focus', onVis)
     // periodic refresh every 60s while visible
     const iv = window.setInterval(() => { if (document.visibilityState === 'visible') void scan() }, 60000)
     return () => {
+      window.clearTimeout(startTimer)
       document.removeEventListener('visibilitychange', onVis)
       window.removeEventListener('focus', onVis)
       window.clearInterval(iv)

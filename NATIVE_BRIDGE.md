@@ -14,8 +14,23 @@ interface PlayoraNativeBridge {
   platform?: 'android' | 'ios'
 
   // Android: request READ_MEDIA_AUDIO / READ_MEDIA_VIDEO (API 33+) or READ_EXTERNAL_STORAGE (older).
-  // Call this only when the user presses "Scan device media".
+  // Legacy synchronous form. Do not wait on a UI thread inside it.
   requestMediaPermission?(kind: 'audio' | 'video' | 'all'): Promise<boolean> | boolean
+
+  // Android: current permission status without showing a dialog.
+  hasMediaPermission?(kind: 'audio' | 'video' | 'all'): Promise<boolean> | boolean
+
+  // Android: opens the permission dialog and returns at once. Later calls
+  // window.__playoraPermissionResult(kind, allowed). Never blocks the WebView.
+  launchMediaPermission?(kind: 'audio' | 'video' | 'all'): void
+
+  // Android: runs the MediaStore scan on a background thread and returns at once.
+  // Later calls window.__playoraScanResult(requestId, jsonString).
+  startScanMediaStore?(kind: 'audio' | 'video', requestId: string): void
+
+  // Android: builds a thumbnail on a background thread and returns at once.
+  // Later calls window.__playoraThumbResult(requestId, dataUrlOrNull).
+  startMediaThumbnail?(uri: string, requestId: string): void
 
   // Android MediaStore / iOS library. Return a JSON array (or a JSON string).
   // duration is in seconds. uri is a content:// URI or a file URL.

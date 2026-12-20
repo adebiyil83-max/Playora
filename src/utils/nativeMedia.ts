@@ -109,7 +109,7 @@ function permissionDetail(diag: NativeScanDiagnostics | null): string {
 }
 
 export function nativeMediaSupported(): boolean {
-  return hasNative('queryMediaStore') || hasNative('scanMediaStore')
+  return hasNative('queryMediaStore') || hasNative('scanMediaStore') || hasNative('startScanMediaStore')
 }
 
 export interface ImportOptions {
@@ -130,7 +130,17 @@ function runExclusive<T>(fn: () => Promise<T>): Promise<T> {
  * Returns a plain message. Never reports success when no media was retrieved.
  */
 export function importNativeMedia(kind: 'audio' | 'video' | 'all' = 'all', opts: ImportOptions = {}): Promise<string> {
-  return runExclusive(() => doImport(kind, !!opts.userInitiated))
+  return runExclusive(async () => {
+    try {
+      return await doImport(kind, !!opts.userInitiated)
+    } catch (e: any) {
+      const msg = e?.message || 'Device scan failed.'
+      if (getNativeScanState().phase !== 'error') {
+        setScan({ phase: 'error', message: msg, detail: '', ok: false })
+      }
+      throw e
+    }
+  })
 }
 
 async function doImport(kind: 'audio' | 'video' | 'all', userInitiated: boolean): Promise<string> {
