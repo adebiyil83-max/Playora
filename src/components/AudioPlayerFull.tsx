@@ -11,8 +11,8 @@ import {
 import type { PlayerState } from '../types'
 
 const BACKGROUNDS: Record<string, string> = {
-  aurora: 'linear-gradient(135deg,#2a1a4a,#1a2a4a 55%,#0d3b3b)',
-  midnight: 'linear-gradient(135deg,#0b1026,#1b2a5e 60%,#05070f)',
+  aurora: 'linear-gradient(135deg,#0b2a1c,#0d2b2a 55%,#071a12)',
+  midnight: 'linear-gradient(135deg,#07140f,#123326 60%,#05090c)',
   ember: 'linear-gradient(135deg,#3b1010,#7c2d12 60%,#1a0a0a)',
   forest: 'linear-gradient(135deg,#0b2e1f,#14532d 60%,#052e16)',
   plain: 'var(--bg-card)',
@@ -103,7 +103,7 @@ export default function AudioPlayerFull({ onClose, initialTab = 'player' }: { on
               }}
               onPointerUp={() => { if (pressTimer.current) { clearTimeout(pressTimer.current); pressTimer.current = null } }}
               onPointerLeave={() => { if (pressTimer.current) { clearTimeout(pressTimer.current); pressTimer.current = null } }}
-              style={{ aspectRatio: '1', borderRadius: 'var(--radius)', overflow: 'hidden', background: 'linear-gradient(135deg,#2a1a4a,#1a2a4a)', display: 'grid', placeItems: 'center', marginBottom: 12, position: 'relative', touchAction: 'manipulation' }}>
+              style={{ aspectRatio: '1', borderRadius: 'var(--radius)', overflow: 'hidden', background: 'linear-gradient(135deg,#10231a,#0c1a16)', display: 'grid', placeItems: 'center', marginBottom: 12, position: 'relative', touchAction: 'manipulation' }}>
               <Cover src={track.cover} alt={track.name + ' album artwork'} />
             </div>
             <div style={{ marginBottom: 10 }}>

@@ -21,7 +21,7 @@ function MiniControls({ compact }: { compact?: boolean }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: compact ? 12 : 16 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        <div style={{ width: 46, height: 46, borderRadius: 10, overflow: 'hidden', background: 'linear-gradient(135deg,#2a1a4a,#1a2a4a)', display: 'grid', placeItems: 'center', flexShrink: 0 }}>
+        <div style={{ width: 46, height: 46, borderRadius: 10, overflow: 'hidden', background: 'linear-gradient(135deg,#10231a,#0c1a16)', display: 'grid', placeItems: 'center', flexShrink: 0 }}>
           {track.cover ? <img src={track.cover} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : '♪'}
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>

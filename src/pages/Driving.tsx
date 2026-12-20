@@ -158,7 +158,7 @@ export default function Driving() {
 
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', maxWidth: 620, width: '100%', margin: '0 auto' }}>
         <div style={{ textAlign: 'center', marginBottom: 18 }}>
-          <div style={{ width: 170, height: 170, borderRadius: 28, margin: '0 auto 14px', overflow: 'hidden', background: 'linear-gradient(135deg,#2a1a4a,#1a2a4a)', display: 'grid', placeItems: 'center', boxShadow: '0 0 44px rgba(124,58,237,.45)' }}>
+          <div style={{ width: 170, height: 170, borderRadius: 28, margin: '0 auto 14px', overflow: 'hidden', background: 'linear-gradient(135deg,#10231a,#0c1a16)', display: 'grid', placeItems: 'center', boxShadow: '0 0 44px rgba(34,197,94,.35)' }}>
             {track ? <Cover src={track.cover} alt="" /> : <span style={{ fontSize: 64 }}>♪</span>}
           </div>
           <div style={{ fontSize: 26, fontWeight: 800, lineHeight: 1.2 }}>{track ? track.name : 'Nothing is playing'}</div>
@@ -168,7 +168,7 @@ export default function Driving() {
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.3fr 1fr', gap: 14, marginBottom: 16 }}>
           <button aria-label="Previous" onClick={prev} style={{ ...btn, height: 110, background: 'rgba(255,255,255,.1)' }}><SkipBack size={44} /></button>
-          <button aria-label={player.isPlaying ? 'Pause' : 'Play'} onClick={togglePlay} style={{ ...btn, height: 110, background: 'linear-gradient(135deg,#7c3aed,#3b82f6)', boxShadow: '0 0 30px rgba(124,58,237,.6)' }}>
+          <button aria-label={player.isPlaying ? 'Pause' : 'Play'} onClick={togglePlay} style={{ ...btn, height: 110, background: 'linear-gradient(135deg,#16a34a,#0d9488)', boxShadow: '0 0 30px rgba(34,197,94,.45)' }}>
             {player.isPlaying ? <Pause size={54} /> : <Play size={54} />}
           </button>
           <button aria-label="Next" onClick={next} style={{ ...btn, height: 110, background: 'rgba(255,255,255,.1)' }}><SkipForward size={44} /></button>
@@ -193,7 +193,7 @@ export default function Driving() {
           <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
             <div style={{ fontSize: 14 }}><Mic size={16} style={{ verticalAlign: 'middle' }} /> Voice commands</div>
             {speechSupported() ? (
-              <button onClick={listening ? stopListening : startListening} style={{ ...btn, height: 54, padding: '0 22px', display: 'flex', gap: 10, background: listening ? '#dc2626' : 'linear-gradient(135deg,#7c3aed,#3b82f6)' }}>
+              <button onClick={listening ? stopListening : startListening} style={{ ...btn, height: 54, padding: '0 22px', display: 'flex', gap: 10, background: listening ? '#dc2626' : 'linear-gradient(135deg,#16a34a,#0d9488)' }}>
                 {listening ? <MicOff size={22} /> : <Mic size={22} />} {listening ? 'Stop listening' : 'Start voice control'}
               </button>
             ) : (

@@ -28,6 +28,8 @@ export interface Track {
   fingerprint?: string
 }
 
+export type VideoCategory = 'movie' | 'series' | 'short'
+
 export interface VideoItem {
   id: string
   name: string
@@ -52,6 +54,10 @@ export interface VideoItem {
   height?: number
   subtitleName?: string
   availableSubtitles?: { name: string; url: string }[]
+  /** Manual category correction. When unset, the category is chosen automatically. */
+  manualCategory?: VideoCategory
+  /** Time the last automatic thumbnail/duration attempt ran (stops repeated heavy probing). */
+  thumbTriedAt?: number
   /** True when sidecar subtitle detection ran for this video (native or folder scan). */
   watched?: boolean
   tags?: string[]
@@ -203,7 +209,7 @@ export interface SkipEvent {
 
 export interface AppSettings {
   theme: 'dark' | 'light' | 'high-contrast'
-  accent: 'purple' | 'blue' | 'pink' | 'green'
+  accent: 'green' | 'blue' | 'pink'
   customAccent: string | null
   playbackSpeed: number
   sleepTimerMinutes: number | null

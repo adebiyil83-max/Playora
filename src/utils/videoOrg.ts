@@ -1,4 +1,4 @@
-import type { VideoItem } from '../types'
+import type { VideoCategory, VideoItem } from '../types'
 
 export interface SeriesInfo {
   series: string
@@ -36,15 +36,42 @@ export function parseSeries(fileName: string): SeriesInfo | null {
   return null
 }
 
+/** Shortest duration (seconds) for an ordinary video to count as a Movie. */
+export const MOVIE_MIN_DURATION = 30 * 60
+
+/**
+ * Series detection for a video. A manual Series correction keeps a file in Series even
+ * when its name has no episode pattern: the show name is taken from the file name and
+ * it becomes season 1, episode 1 unless a number can be read from the name.
+ */
 export function seriesInfoOf(v: VideoItem): SeriesInfo | null {
-  return parseSeries(v.fileName || v.name)
+  if (v.manualCategory && v.manualCategory !== 'series') return null
+  const parsed = parseSeries(v.fileName || v.name)
+  if (parsed) return parsed
+  if (v.manualCategory !== 'series') return null
+  const base = (v.fileName || v.name || 'Video').replace(/\.[^.]+$/, '')
+  const epMatch = base.match(/^(.*?)[\s._-]*(?:episode|ep|e)[\s._-]*(\d{1,3})\s*$/i)
+  const title = cleanSeriesName(epMatch ? epMatch[1] : base) || 'My Series'
+  const episode = epMatch ? Math.max(1, parseInt(epMatch[2], 10) || 1) : 1
+  return { series: title, season: 1, episode, episodeTitle: '' }
+}
+
+/**
+ * Category of a video, using the PLAYORA priority rules:
+ * 1. Recognised TV series episodes (or a manual Series choice) -> Series.
+ * 2. Other videos of 30 minutes or longer (or a manual Movie choice) -> Movies.
+ * 3. Other videos shorter than 30 minutes (or a manual Short video choice) -> Short Videos.
+ * Duration alone never makes a video a Series.
+ */
+export function videoCategoryOf(v: VideoItem): VideoCategory {
+  if (v.manualCategory) return v.manualCategory
+  if (seriesInfoOf(v)) return 'series'
+  if ((v.duration || 0) >= MOVIE_MIN_DURATION) return 'movie'
+  return 'short'
 }
 
 export function isMovie(v: VideoItem): boolean {
-  if (seriesInfoOf(v)) return false
-  const folder = (v.path || v.folder || '').toLowerCase()
-  if (/movie|film|cinema/.test(folder)) return true
-  return !/(clip|short|trailer|record|screen ?rec)/.test(folder)
+  return videoCategoryOf(v) === 'movie'
 }
 
 export interface SeriesGroup {

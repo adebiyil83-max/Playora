@@ -77,7 +77,7 @@ export default function Creator() {
       for (let i=0;i<data.length;i++) {
         const h = (data[i]/255)*canvas.height*0.8
         const grad = cctx.createLinearGradient(0, canvas.height-h, 0, canvas.height)
-        grad.addColorStop(0, '#7c3aed'); grad.addColorStop(1, '#3b82f6')
+        grad.addColorStop(0, '#16a34a'); grad.addColorStop(1, '#0d9488')
         cctx.fillStyle = grad
         cctx.fillRect(i*barW, canvas.height-h, barW-2, h)
       }

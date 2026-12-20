@@ -82,7 +82,7 @@ export default function Playlists() {
         <div className="grid" style={{ marginBottom: 20 }}>
           {playlists.map(p => (
             <div key={p.id} className="card media-card" onClick={() => setSelected(p.id)}>
-              <div className="media-thumb" style={{ background: p.artwork ? undefined : 'linear-gradient(135deg,#3b82f6,#7c3aed)' }}>
+              <div className="media-thumb" style={{ background: p.artwork ? undefined : 'linear-gradient(135deg,#16a34a,#0d9488)' }}>
                 {p.artwork ? <img src={p.artwork} alt="" /> : <span style={{ fontSize: 40 }}>♫</span>}
               </div>
               <div className="media-info"><div className="media-title">{p.name}</div><div className="media-sub">{p.trackIds.length} tracks</div></div>
@@ -94,7 +94,7 @@ export default function Playlists() {
       {sel && (
         <div className="card" style={{ marginTop: 12, marginBottom: 20 }}>
           <div className="row" style={{ gap: 10, marginBottom: 12, flexWrap: 'wrap' }}>
-            <div style={{ width: 72, height: 72, borderRadius: 'var(--radius-sm)', overflow: 'hidden', background: 'linear-gradient(135deg,#3b82f6,#7c3aed)', display: 'grid', placeItems: 'center', flexShrink: 0 }}>
+            <div style={{ width: 72, height: 72, borderRadius: 'var(--radius-sm)', overflow: 'hidden', background: 'linear-gradient(135deg,#16a34a,#0d9488)', display: 'grid', placeItems: 'center', flexShrink: 0 }}>
               {sel.artwork ? <img src={sel.artwork} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <span style={{ fontSize: 28 }}>♫</span>}
             </div>
             <input className="input" style={{ width: 'auto', flex: 1, minWidth: 140 }} value={sel.name} onChange={e => renamePlaylist(sel.id, e.target.value)} aria-label="Playlist name" />

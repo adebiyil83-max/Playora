@@ -16,7 +16,8 @@ const items: { name: string; status: 'Implemented' | 'Partial' | 'Requires nativ
   { name: 'Performance (battery/memory/cache/crash recovery)', status: 'Partial', note: 'Cache/storage/low-memory mode; battery API limited' },
   { name: 'Audiophile engine (parametric EQ/spatial/profiles/hi-res/diagnostics)', status: 'Implemented', note: 'Web Audio; output true bit-perfect is OS-dependent' },
   { name: 'Video engine (HDR/codec/bitrate/subtitle pos/colour/decoder/cinema)', status: 'Partial', note: 'Colour/cinema/subtitle pos; HDR/decoder selection OS-dependent' },
-  { name: 'Subtitle centre (multilingual/dual/edit/translate/sync/prefs)', status: 'Implemented', note: 'Dual + sync + edit + export' },
+  { name: 'Subtitle centre (embedded tracks, OpenSubtitles search, styling, sync)', status: 'Implemented', note: 'Embedded subtitle tracks are extracted from MKV/MP4/WebM on Android. Online search uses the official OpenSubtitles REST API with a key stored on the device or a proxy URL (no key in the app). Download requires the user\'s own OpenSubtitles account and quota. Subtitle style, position and sync are in the player.' },
+  { name: 'Music lyrics (LRCLIB search, synced highlight, manual LRC, timing offset)', status: 'Implemented', note: 'Searches LRCLIB by cleaned title and artist with several fallbacks, prefers synced lyrics, highlights the current line and follows playback. Supports manual .lrc loading and 0.5 s timing adjustments. No API key is needed.' },
   { name: 'Smart Home (pairing/QR/network sharing/remote/media server)', status: 'Partial', note: 'QR + cross-tab remote; full device casting native' },
   { name: 'Community (profiles/sharing/collab/parties/reactions/privacy/moderation)', status: 'Partial', note: 'Local profiles/sharing/reactions; cloud collab needs backend' },
   { name: 'Creator Studio (audio/video comp/slideshow/visualiser/overlays/artwork/export)', status: 'Implemented', note: 'Slideshow + visualiser export; artwork via studio' },
@@ -24,23 +25,22 @@ const items: { name: string; status: 'Implemented' | 'Partial' | 'Requires nativ
   { name: 'Notification centre (lock-screen/headset/Bluetooth/quick settings/interruptions)', status: 'Partial', note: 'Media Session lock-screen; Bluetooth native' },
 
   // ---- expansion 3.0: A. File manager ----
-  { name: 'File Manager: browse, search, sort, file info, bulk select, play, share', status: 'Implemented', note: 'Connected folders in Chrome/Edge; session folders/files in other browsers. Delete and overwrite always ask first' },
-  { name: 'File Manager: rename, move, copy, new folder, delete', status: 'Partial', note: 'Works only for folders added with folder access (Chrome/Edge). Session-only files cannot be changed in the browser' },
-  { name: 'Device media auto-discovery (web folders)', status: 'Implemented', note: 'Scan at start, on focus and every 25 s; detects added, changed and deleted files' },
-  { name: 'Android MediaStore + Storage Access Framework (SAF)', status: 'Requires native', note: 'Bridge contract in NATIVE_BRIDGE.md and the Android reference source in native/android. The bridge calls MediaStore after you press "Scan device media"; the SAF tree picker is wired in the bridge. Not built or tested here (no Android SDK)' },
+  { name: 'Folder browsing utility (Videos → Folders, Music → Folders)', status: 'Implemented', note: 'The separate File Manager button was removed from navigation. Folder browsing stays available inside Music and Videos.' },
+  { name: 'Automatic device media library sync', status: 'Implemented', note: 'Scan once after install, silent sync when MediaStore reports a change, quiet refresh on foreground and at most every 15 minutes while open. Deleted files are removed from the saved library.' },
+  { name: 'Android MediaStore + Storage Access Framework (SAF)', status: 'Implemented', note: 'The Android app scans MediaStore automatically with the Photos and videos / Music permissions and supports SAF folder selection in Settings → Device storage & files.' },
   { name: 'iOS document picker / Photos media library', status: 'Requires native', note: 'Bridge function PlayoraNative.pickIosDocuments / queryMediaStore is defined. Needs an iOS shell (UIDocumentPicker / PhotoKit). Not built here' },
-  { name: 'Home-screen widgets (music, playlist, artwork, recent, quick controls)', status: 'Requires native', note: 'Android AppWidget source is in native/android (music widget with artwork, title, play/pause/next/prev). The web app sends state through PlayoraNative.updateWidget. Not built here (no Android build tools)' },
+  { name: 'Home-screen widgets (music compact/expanded and video)', status: 'Implemented', note: 'Android AppWidgets for music (artwork, title, play/pause/next/previous, progress) and for video/Continue Watching. The player sends state through PlayoraNative.updateWidget.' },
 
   // ---- expansion 3.0: B. Music ----
   { name: 'Multiple playback queues, queue saving, load and restore position', status: 'Implemented', note: 'Save from the full player Queue tab or the Playlists page; queues persist offline' },
   { name: 'Queue management: drag-and-drop, arrows, sort, reverse, shuffle order, play next, add to queue', status: 'Implemented', note: 'Drag in the Queue tab, or use the arrow buttons on touch screens. Add to queue from Music rows' },
   { name: 'Folder, album, artist and genre playback', status: 'Implemented', note: 'Play and Shuffle buttons on every group and in group views; Genres tab added' },
   { name: 'Interruption recovery (resume after reload or app switch)', status: 'Implemented', note: 'Queue, current track and position are saved; Home shows "Continue where you stopped"' },
-  { name: 'Headphone / Bluetooth headset controls', status: 'Partial', note: 'Play, pause, next, previous, seek, stop and lock-screen controls use the browser Media Session API (works with headset buttons on Android and some desktops). Direct hardware key capture is not possible in browsers' },
+  { name: 'Headphone / Bluetooth headset controls', status: 'Implemented', note: 'Android: PlaybackService provides the foreground media notification, lock-screen and headset/Bluetooth controls through Media Session. Web builds use the browser Media Session API.' },
   { name: 'Advanced playback preferences (resume, pause on unplug, mono, auto-next episode, fade, profiles)', status: 'Implemented', note: 'Settings > Playback preferences. Pause-on-unplug watches the audio output device list; the browser cannot detect a wired jack directly' },
 
   // ---- expansion 3.0: C. Video ----
-  { name: 'Automatic movie and TV-series organisation (series / seasons / episodes)', status: 'Implemented', note: 'Detects S01E02, 1x02 and "Season 1 Episode 2" names. Non-episode files in Movies/film folders are grouped as Movies' },
+  { name: 'Automatic Movies, Series and Short Videos organisation', status: 'Implemented', note: 'Priority: recognised TV episodes (S01E02, 1x02, Season 1 Episode 2) → Series; other videos of 30 minutes or longer → Movies; other videos shorter than 30 minutes → Short Videos. Each video card has a manual category selector. No video is duplicated across categories.' },
   { name: 'Episode tracking, watched status, automatic next episode', status: 'Implemented', note: 'Watched marks, series progress bar, "Play next episode" and an 8-second next-episode countdown you can cancel (on by default in Settings)' },
   { name: 'Watchlist, bookmarks, video collections, video filtering', status: 'Implemented', note: 'Watchlist tab and button; bookmarks in the player settings; collections tab with add/remove; filters by format, status and sort' },
 
@@ -124,7 +124,7 @@ const color: Record<string, string> = {
   'Implemented': 'var(--success)',
   'Partial': '#f59e0b',
   'Requires native': '#ef4444',
-  'Requires external API': '#8b5cf6',
+  'Requires external API': '#22c55e',
 }
 
 export default function Status() {

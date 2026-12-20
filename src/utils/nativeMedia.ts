@@ -257,6 +257,7 @@ async function doImport(kind: 'audio' | 'video' | 'all', userInitiated: boolean)
   const audioUpdates = new Map<string, Partial<Track>>()
   const now = Date.now()
   const uriByFileId = new Map<string, string>()
+  const changedVideoIds = new Set<string>()
 
   for (const { kind: k, item } of items) {
     const fid = 'native:' + (item.id || item.uri || item.path || item.name)
@@ -318,6 +319,18 @@ async function doImport(kind: 'audio' | 'video' | 'all', userInitiated: boolean)
         if (!existing.duration && item.duration) patch.duration = item.duration
         if (!existing.width && item.width) { patch.width = item.width; patch.height = item.height || existing.height }
         if (!existing.size && item.size) patch.size = item.size
+        // A changed file gets fresh metadata and a new thumbnail (built once, in the background).
+        const changed = !!(item.lastModified && existing.lastModified && item.lastModified !== existing.lastModified)
+        if (changed) {
+          if (typeof item.duration === 'number' && item.duration > 0) patch.duration = item.duration
+          if (item.width) { patch.width = item.width; patch.height = item.height || existing.height }
+          if (item.size) patch.size = item.size
+          if (item.title && item.title !== existing.name) patch.name = item.title
+          patch.lastModified = item.lastModified
+          patch.thumbnail = null
+          patch.thumbTriedAt = undefined
+          changedVideoIds.add(existing.id)
+        }
         if (Object.keys(patch).length) videoUpdates.set(existing.id, patch)
         continue
       }
@@ -352,6 +365,7 @@ async function doImport(kind: 'audio' | 'video' | 'all', userInitiated: boolean)
       }
       newVideos.push(v)
       existingVideos.set(fid, v)
+      changedVideoIds.add(v.id)
     }
   }
 
@@ -392,17 +406,43 @@ async function doImport(kind: 'audio' | 'video' | 'all', userInitiated: boolean)
   setScan({ phase: 'done', message, detail, ok })
 
   // Background enrichment: real thumbnails (native first, then video probe) and durations.
-  await enrichNativeVideos(uriByFileId, (finalMsg) => {
+  // Only new or changed files are processed in background scans, so the library is never
+  // re-probed every 15 minutes and playback is not disturbed.
+  await enrichNativeVideos(uriByFileId, changedVideoIds, !userInitiated, (finalMsg) => {
     setScan({ phase: 'done', message: finalMsg || message, detail, ok })
   })
 
   return getNativeScanState().message || message
 }
 
-async function enrichNativeVideos(uriByFileId: Map<string, string>, onDone: (msg?: string) => void) {
+/** True when a song or video is actively playing. Heavy background work waits for it to stop. */
+function mediaIsPlaying(): boolean {
+  try {
+    if (useStore.getState().player.isPlaying) return true
+    const els = Array.from(document.querySelectorAll('video, audio')) as HTMLMediaElement[]
+    return els.some((el) => !el.paused && !el.ended)
+  } catch { return false }
+}
+
+const ENRICH_RETRY_MS = 24 * 60 * 60 * 1000
+
+async function enrichNativeVideos(
+  uriByFileId: Map<string, string>,
+  changedVideoIds: Set<string>,
+  skipIfPlaying: boolean,
+  onDone: (msg?: string) => void,
+) {
+  if (skipIfPlaying && mediaIsPlaying()) { onDone(); return }
   const st = useStore.getState()
-  const targets = st.videos.filter((v) =>
-    v.source === 'device' && !!v.fileId && v.fileId.startsWith('native:') && (uriByFileId.has(v.fileId) || !v.thumbnail || !v.duration))
+  const now = Date.now()
+  const targets = st.videos.filter((v) => {
+    if (v.source !== 'device' || !v.fileId || !v.fileId.startsWith('native:')) return false
+    if (changedVideoIds.has(v.id)) return true
+    const missing = !v.thumbnail || !v.duration
+    if (!missing) return false
+    // Retry failed items at most once a day, not on every background refresh.
+    return !v.thumbTriedAt || now - v.thumbTriedAt > ENRICH_RETRY_MS
+  })
   if (!targets.length) { onDone(); return }
 
   setScan({
@@ -414,11 +454,13 @@ async function enrichNativeVideos(uriByFileId: Map<string, string>, onDone: (msg
   let done = 0
   let thumbs = 0
   for (const v of targets) {
+    // Stop the loop as soon as playback starts; remaining items are tried on a later scan.
+    if (skipIfPlaying && mediaIsPlaying()) break
     const fid = v.fileId as string
     const uri = uriByFileId.get(fid)
     const cur = useStore.getState().videos.find((x) => x.id === v.id)
     if (cur) {
-      const patch: Partial<VideoItem> = {}
+      const patch: Partial<VideoItem> = { thumbTriedAt: Date.now() }
       if (!cur.thumbnail) {
         if (uri) {
           try {
@@ -437,7 +479,7 @@ async function enrichNativeVideos(uriByFileId: Map<string, string>, onDone: (msg
       } else if (!cur.duration && cur.url) {
         try { const d = await probeAudio(cur.url); if (d > 0) patch.duration = d } catch { /* ignore */ }
       }
-      if (Object.keys(patch).length) useStore.getState().updateVideo(v.id, patch)
+      useStore.getState().updateVideo(v.id, patch)
     }
     done++
     setScan({
@@ -448,6 +490,76 @@ async function enrichNativeVideos(uriByFileId: Map<string, string>, onDone: (msg
   }
 
   setScan({ phase: 'done', progress: { done, total: targets.length } })
-  if (thumbs > 0) onDone()
-  else onDone()
+  onDone()
+}
+
+// Loopback stream URLs include the local media server port. The port changes when Android
+// recreates the app process/Activity, so saved URLs become dead until they are rebased onto
+// the current server. This function fixes every saved device URL (tracks, covers, videos and
+// subtitle sidecars) without a full scan and without touching user data.
+function decodeLoopback(url: string | null | undefined): { contentUri: string; origin: string } | null {
+  if (!url || !url.startsWith('http://127.0.0.1:')) return null
+  try {
+    const parsed = new URL(url)
+    const contentUri = parsed.searchParams.get('u')
+    if (!contentUri) return null
+    return { contentUri, origin: parsed.origin }
+  } catch { return null }
+}
+
+export async function refreshNativeStreamUrls(): Promise<number> {
+  if (!nativeMediaSupported()) return 0
+  const st = useStore.getState()
+  const isOwnLoop = (u?: string | null) => !!decodeLoopback(u)
+  const sample = st.tracks.find(t => t.source === 'device' && isOwnLoop(t.url))?.url
+    || st.videos.find(v => v.source === 'device' && isOwnLoop(v.url))?.url
+  const sampleSrc = decodeLoopback(sample)
+  if (!sampleSrc) return 0
+  // One bridge call finds the current loopback server origin.
+  let currentOrigin = ''
+  try {
+    const fresh = await nativeStreamUrl(sampleSrc.contentUri)
+    if (fresh) currentOrigin = new URL(fresh).origin
+  } catch { return 0 }
+  if (!currentOrigin) return 0
+
+  const rebase = async (url: string | null | undefined): Promise<string | null | undefined> => {
+    const src = decodeLoopback(url)
+    if (!src) return url
+    if (src.origin === currentOrigin) return url
+    try {
+      const fresh = await nativeStreamUrl(src.contentUri)
+      return fresh && fresh.startsWith('http://127.0.0.1:') ? fresh : url
+    } catch { return url }
+  }
+
+  let changed = 0
+  const tracks: Track[] = []
+  for (const t of st.tracks) {
+    if (t.source !== 'device') { tracks.push(t); continue }
+    const url = await rebase(t.url) as string
+    const cover = (await rebase(t.cover)) ?? null
+    if (url !== t.url || cover !== (t.cover ?? null)) { tracks.push({ ...t, url, cover }); changed++ }
+    else tracks.push(t)
+  }
+  const videos: VideoItem[] = []
+  for (const v of st.videos) {
+    if (v.source !== 'device') { videos.push(v); continue }
+    const url = await rebase(v.url) as string
+    let availableSubtitles = v.availableSubtitles
+    if (v.availableSubtitles && v.availableSubtitles.length) {
+      const mapped = []
+      for (const s of v.availableSubtitles) mapped.push({ ...s, url: (await rebase(s.url)) || s.url })
+      if (mapped.some((s, i) => s.url !== v.availableSubtitles![i].url)) availableSubtitles = mapped
+    }
+    const subtitleUrl = (await rebase(v.subtitleUrl)) ?? null
+    if (url !== v.url || subtitleUrl !== (v.subtitleUrl ?? null) || availableSubtitles !== v.availableSubtitles) {
+      videos.push({ ...v, url, subtitleUrl, availableSubtitles }); changed++
+    } else videos.push(v)
+  }
+  if (changed > 0) {
+    useStore.setState({ tracks, videos })
+    console.log('PLAYORA media stream URLs refreshed for current server:', changed, 'items')
+  }
+  return changed
 }

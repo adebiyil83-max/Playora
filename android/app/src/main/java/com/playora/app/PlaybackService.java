@@ -138,7 +138,12 @@ public class PlaybackService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         try {
-            if (intent != null) {
+            if (intent == null) {
+                // Restarted by the system without a command: there is no player to control.
+                stopSelf();
+                return START_NOT_STICKY;
+            }
+            {
                 String action = intent.getAction();
                 if (ACTION_STOP.equals(action)) {
                     stopForegroundCompat();
@@ -179,7 +184,7 @@ public class PlaybackService extends Service {
         } catch (Throwable t) {
             Log.e(TAG, "playback service command failed", t);
         }
-        return START_STICKY;
+        return START_NOT_STICKY;
     }
 
     private static String safe(String v, String fallback) {
@@ -188,17 +193,31 @@ public class PlaybackService extends Service {
 
     private void applyState() {
         updateSession();
-        Notification n = buildNotification();
-        if (!inForeground) {
-            if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        try {
+            Notification n = buildNotification();
+            if (!inForeground) {
+                try {
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+                    } else {
+                        startForeground(NOTIF_ID, n);
+                    }
+                    inForeground = true;
+                } catch (Throwable fg) {
+                    // Android 12+ can refuse a foreground start while the app is in the background.
+                    // Never crash the app for this: keep the MediaSession and try a normal notification.
+                    Log.w(TAG, "startForeground refused", fg);
+                    NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                    if (nm != null) {
+                        try { nm.notify(NOTIF_ID, n); } catch (Throwable t) { Log.w(TAG, "notify failed", t); }
+                    }
+                }
             } else {
-                startForeground(NOTIF_ID, n);
+                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) nm.notify(NOTIF_ID, n);
             }
-            inForeground = true;
-        } else {
-            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null) nm.notify(NOTIF_ID, n);
+        } catch (Throwable t) {
+            Log.w(TAG, "playback state update failed", t);
         }
     }
 
@@ -327,7 +346,7 @@ public class PlaybackService extends Service {
                 .setCategory(Notification.CATEGORY_TRANSPORT)
                 .setShowWhen(false);
         if (Build.VERSION.SDK_INT >= 21) {
-            b.setColor(0xFF7C3AED);
+            b.setColor(0xFF22C55E);
             if (artworkBitmap != null) b.setLargeIcon(artworkBitmap);
         }
         if (durationMs > 0) {
@@ -364,6 +383,14 @@ public class PlaybackService extends Service {
         } catch (Throwable t) {
             Log.w(TAG, "stopForeground failed", t);
         }
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        // The app was swiped away; the WebView player is gone, so remove the orphan notification.
+        try { stopForegroundCompat(); } catch (Throwable t) { }
+        stopSelf();
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override

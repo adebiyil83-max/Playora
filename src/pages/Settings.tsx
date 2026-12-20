@@ -75,8 +75,8 @@ export default function Settings() {
         </Row>
         <Row label="Accent color">
           <div className="row" style={{ gap: 6 }}>
-            {(['purple','blue','pink','green'] as const).map(c => (
-              <button key={c} className={'chip' + (settings.accent === c ? ' active' : '')} onClick={() => setSettings({ accent: c })} style={{ textTransform: 'capitalize' }}>{c}</button>
+            {(['green','blue','pink'] as const).map(c => (
+              <button key={c} className={'chip' + (settings.accent === c ? ' active' : '')} onClick={() => setSettings({ accent: c })} style={{ textTransform: 'capitalize' }}>{c === 'green' ? 'PLAYORA Green' : c === 'blue' ? 'Ocean Blue' : 'Rose Pink'}</button>
             ))}
           </div>
         </Row>
@@ -387,7 +387,7 @@ export default function Settings() {
         <h3 style={{ marginBottom: 8 }}>About</h3>
         <Row label="App"><span>PLAYORA</span></Row>
         <Row label="Tagline"><span>Music. Videos. Your World.</span></Row>
-        <Row label="Version"><span>4.3.0</span></Row>
+        <Row label="Version"><span>4.4.0</span></Row>
         <Row label="Platform"><span>Android app (WebView) and web</span></Row>
       </div>
     </div>

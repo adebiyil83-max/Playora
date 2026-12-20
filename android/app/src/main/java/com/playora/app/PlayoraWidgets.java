@@ -137,7 +137,7 @@ public class PlayoraWidgets {
         Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(bmp);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setShader(new LinearGradient(0, 0, size, size, new int[]{0xFF2B0B4D, 0xFF7C1FD6, 0xFFE040FB}, null, Shader.TileMode.CLAMP));
+        p.setShader(new LinearGradient(0, 0, size, size, new int[]{0xFF07140F, 0xFF15803D, 0xFF22C55E}, null, Shader.TileMode.CLAMP));
         c.drawRect(0, 0, size, size, p);
         if (video) {
             p.setShader(null);
@@ -161,9 +161,9 @@ public class PlayoraWidgets {
             c.drawCircle(size / 2f, size / 2f, size * 0.28f, p);
             c.drawCircle(size / 2f, size / 2f, size * 0.20f, p);
             p.setStyle(Paint.Style.FILL);
-            p.setColor(0xFF1A0630);
+            p.setColor(0xFF04130B);
             c.drawCircle(size / 2f, size / 2f, size * 0.13f, p);
-            p.setColor(0xFFFF7CF5);
+            p.setColor(0xFFA3E635);
             c.drawCircle(size / 2f, size / 2f, size * 0.035f, p);
         }
         return bmp;

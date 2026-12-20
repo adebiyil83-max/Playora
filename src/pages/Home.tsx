@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { useStore, DASHBOARD_WIDGETS } from '../store'
 import { useNavigate } from 'react-router-dom'
 import { formatTime } from '../utils/format'
-import { Play, Music2, Video as VideoIcon, Car, Search, Archive, Wifi, Moon, Sparkles, Settings2, ArrowUp, ArrowDown, EyeOff, RotateCcw, ListMusic, X, Plus } from 'lucide-react'
+import { Play, Music2, Video as VideoIcon, Car, Search, Archive, Wifi, Moon, Sparkles, Settings2, ArrowUp, ArrowDown, EyeOff, RotateCcw, ListMusic, X, Plus, Film, Tv, Clapperboard } from 'lucide-react'
+import { buildSeries, videoCategoryOf } from '../utils/videoOrg'
 import Cover from '../components/Cover'
 
 const WIDGET_LABELS: Record<string, string> = {
@@ -37,6 +38,9 @@ export default function Home() {
     .sort((a, b) => (b.lastWatchedAt || 0) - (a.lastWatchedAt || 0))
     .slice(0, 8)
   const favTracks = tracks.filter(t => t.favorite).slice(0, 8)
+  const videoCounts = { movie: 0, series: 0, short: 0 }
+  for (const v of videos) videoCounts[videoCategoryOf(v)]++
+  const seriesCount = buildSeries(videos).length
   const recentAdded = [...tracks].sort((a, b) => b.addedAt - a.addedAt).slice(0, 8)
 
   const order = settings.dashboardWidgets.filter(id => WIDGET_LABELS[id])
@@ -66,10 +70,10 @@ export default function Home() {
   const widget = (id: string) => {
     if (id === 'quick') return (
       <div key={id} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 12, marginBottom: 24 }}>
-        <QuickCard icon={<Music2 />} label="Music" count={tracks.length + ' tracks'} onClick={() => navigate('/music')} color="#7c3aed" />
-        <QuickCard icon={<VideoIcon />} label="Videos" count={videos.length + ' videos'} onClick={() => navigate('/videos')} color="#3b82f6" />
-        <QuickCard icon={<Settings2 />} label="Settings" count="Playback, subtitles, storage" onClick={() => navigate('/settings')} color="#22c55e" />
-        <QuickCard icon={<Car />} label="Driving Mode" count="Large buttons + voice" onClick={() => navigate('/driving')} color="#f59e0b" />
+        <QuickCard icon={<Music2 />} label="Music" count={tracks.length + (tracks.length === 1 ? ' track' : ' tracks')} onClick={() => navigate('/music')} color="#16a34a" />
+        <QuickCard icon={<VideoIcon />} label="Videos" count={videos.length + (videos.length === 1 ? ' video' : ' videos')} onClick={() => navigate('/videos')} color="#0d9488" />
+        <QuickCard icon={<Settings2 />} label="Settings" count="Playback, subtitles, storage" onClick={() => navigate('/settings')} color="#15803d" />
+        <QuickCard icon={<Car />} label="Driving Mode" count="Large buttons + voice" onClick={() => navigate('/driving')} color="#0f766e" />
       </div>
     )
     if (id === 'recent') return (
@@ -92,7 +96,7 @@ export default function Home() {
             return (
               <div key={v.id} className="card media-card" onClick={() => { playVideo(v.id); navigate('/video/' + v.id) }}>
                 <div className="media-thumb vp-card-thumb" style={{ aspectRatio: '16/9' }}>
-                  {v.thumbnail ? <img src={v.thumbnail} alt={v.name} loading="lazy" /> : <div className="thumb-fallback"><VideoIcon size={26} color="#e879f9" /></div>}
+                  {v.thumbnail ? <img src={v.thumbnail} alt={v.name} loading="lazy" /> : <div className="thumb-fallback"><VideoIcon size={26} color="var(--accent)" /></div>}
                   <div className="play-overlay"><Play size={28} color="white" /></div>
                   {v.duration > 0 && <span style={{ position: 'absolute', right: 6, bottom: 8, background: 'rgba(0,0,0,.78)', color: '#fff', fontSize: 11, padding: '1px 6px', borderRadius: 6 }}>{formatTime(v.duration)}</span>}
                   <span className="vp-card-progress"><span style={{ width: pct + '%' }} /></span>
@@ -136,7 +140,7 @@ export default function Home() {
         <div className="grid">
           {playlists.map(p => (
             <div key={p.id} className="card media-card" onClick={() => navigate('/playlists')}>
-              <div className="media-thumb" style={{ background: p.artwork ? undefined : 'linear-gradient(135deg,#3b82f6,#7c3aed)' }}>{p.artwork ? <img src={p.artwork} alt="" /> : <span style={{ fontSize: 40 }}>♫</span>}</div>
+              <div className="media-thumb" style={{ background: p.artwork ? undefined : 'linear-gradient(135deg,#16a34a,#0d9488)' }}>{p.artwork ? <img src={p.artwork} alt="" /> : <span style={{ fontSize: 40 }}>♫</span>}</div>
               <div className="media-info"><div className="media-title">{p.name}</div><div className="media-sub">{p.trackIds.length} tracks</div></div>
             </div>
           ))}
@@ -148,7 +152,7 @@ export default function Home() {
         <div className="grid">
           {savedQueues.map(q => (
             <div key={q.id} className="card media-card" onClick={() => { useStore.getState().loadQueue(q.id); navigate('/playlists') }}>
-              <div className="media-thumb" style={{ background: 'linear-gradient(135deg,#0f766e,#7c3aed)' }}><ListMusic size={36} /></div>
+              <div className="media-thumb" style={{ background: 'linear-gradient(135deg,#0f766e,#16a34a)' }}><ListMusic size={36} /></div>
               <div className="media-info"><div className="media-title">{q.name}</div><div className="media-sub">{q.trackIds.length} tracks</div></div>
             </div>
           ))}
@@ -162,7 +166,7 @@ export default function Home() {
     <div className="fade-in">
       <div className="row" style={{ marginBottom: 20, alignItems: 'flex-start', flexWrap: 'wrap', gap: 10 }}>
         <div style={{ flex: 1, minWidth: 200 }}>
-          <h1 style={{ fontSize: 28, fontWeight: 800, marginBottom: 4 }}>Good day 👋</h1>
+          <h1 style={{ fontSize: 28, fontWeight: 800, marginBottom: 4 }}>Good day</h1>
           <p style={{ color: 'var(--fg-muted)' }}>Music. Videos. Your World.</p>
         </div>
         <button className="btn btn-ghost" onClick={() => setEdit(e => !e)}><Settings2 size={15} /> {edit ? 'Done' : 'Customise dashboard'}</button>
@@ -180,6 +184,21 @@ export default function Home() {
           <button className="btn btn-primary" onClick={() => setIsPlaying(true)}><Play size={15} /> Resume</button>
         </div>
       )}
+
+      <div className="home-cats" aria-label="Video categories">
+        <button className="home-cat" onClick={() => navigate('/videos?view=movies')}>
+          <span className="hc-icon"><Film size={18} /></span>
+          <span style={{ minWidth: 0, textAlign: 'left' }}><span className="hc-label" style={{ display: 'block' }}>Movies</span><span className="hc-count">{videoCounts.movie} {videoCounts.movie === 1 ? 'movie' : 'movies'}</span></span>
+        </button>
+        <button className="home-cat" onClick={() => navigate('/videos?view=series')}>
+          <span className="hc-icon"><Tv size={18} /></span>
+          <span style={{ minWidth: 0, textAlign: 'left' }}><span className="hc-label" style={{ display: 'block' }}>Series</span><span className="hc-count">{seriesCount} {seriesCount === 1 ? 'show' : 'shows'} · {videoCounts.series} ep</span></span>
+        </button>
+        <button className="home-cat" onClick={() => navigate('/videos?view=shorts')}>
+          <span className="hc-icon"><Clapperboard size={18} /></span>
+          <span style={{ minWidth: 0, textAlign: 'left' }}><span className="hc-label" style={{ display: 'block' }}>Short Videos</span><span className="hc-count">{videoCounts.short} {videoCounts.short === 1 ? 'clip' : 'clips'}</span></span>
+        </button>
+      </div>
 
       <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 20 }}>
         <button className="btn btn-ghost" style={{ padding: '7px 12px' }} onClick={() => navigate('/search')}><Search size={14} /> Advanced Search</button>

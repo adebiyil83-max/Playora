@@ -7,6 +7,7 @@ import {
 } from '../utils/native'
 import { resolveCover } from '../utils/artwork'
 import { ensureMediaActionHandler, setMusicActionHandler } from './backgroundAudio'
+import { refreshNativeStreamUrls } from '../utils/nativeMedia'
 
 const PRESET_GAINS: Record<string, number[]> = {
   'Flat': [0,0,0,0,0,0,0,0,0,0],
@@ -151,20 +152,40 @@ export default function AudioEngine() {
     }
   }, [currentTrackId, track?.url])
 
+  // Recover from a stale local stream URL (for example after Android recreated the app
+  // process and the loopback media server moved to a new port). Returns true when the URL
+  // changed, so the track effect reloads the song and playback continues.
+  const recoverTriedRef = useRef('')
+  const recoverStreamUrl = async (): Promise<boolean> => {
+    const st = useStore.getState()
+    const cur = st.tracks.find(x => x.id === st.player.currentTrackId)
+    if (!cur || cur.source !== 'device' || !cur.url.startsWith('http://127.0.0.1:')) return false
+    const key = cur.id + '|' + cur.url
+    if (recoverTriedRef.current === key) return false
+    recoverTriedRef.current = key
+    try {
+      const changed = await refreshNativeStreamUrls()
+      const next = useStore.getState().tracks.find(x => x.id === cur.id)
+      return changed > 0 && !!next && next.url !== cur.url
+    } catch { return false }
+  }
+
   // play/pause
   useEffect(() => {
     const a = audioRef.current
     if (!a || !track) return
     if (isPlaying) {
       ctxRef.current?.resume()
-      a.play().catch((err: any) => {
+      a.play().catch(async (err: any) => {
         // AbortError happens when the user changes track quickly; it is not a real failure.
-        if (err?.name !== 'AbortError') useStore.getState().setIsPlaying(false)
+        if (err?.name === 'AbortError') return
+        const recovered = await recoverStreamUrl()
+        if (!recovered) useStore.getState().setIsPlaying(false)
       })
     } else {
       a.pause()
     }
-  }, [isPlaying, currentTrackId])
+  }, [isPlaying, currentTrackId, track?.url])
 
   // speed/volume
   useEffect(() => {
@@ -421,7 +442,8 @@ export default function AudioEngine() {
   useEffect(() => {
     const a = audioRef.current
     if (!a) return
-    if (a.readyState >= 1 && Math.abs(a.currentTime - position) > 1.5) {
+    // Small tolerance: a deliberate seek (for example tapping a lyric line) must always apply.
+    if (a.readyState >= 1 && Math.abs(a.currentTime - position) > 0.35) {
       a.currentTime = position
     }
   }, [position])
@@ -464,7 +486,10 @@ export default function AudioEngine() {
         st.next()
       }}
       onError={() => {
-        useStore.getState().setIsPlaying(false)
+        void (async () => {
+          const recovered = await recoverStreamUrl()
+          if (!recovered) useStore.getState().setIsPlaying(false)
+        })()
       }}
     />
   )

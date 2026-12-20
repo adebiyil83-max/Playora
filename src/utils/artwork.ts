@@ -5,15 +5,15 @@ import type { Track } from '../types'
 import { useStore } from '../store'
 import { httpGetText } from './native'
 
-/** Full-bleed default PLAYORA cover (purple to neon-magenta with a vinyl record and note). */
+/** Full-bleed default PLAYORA cover (deep charcoal and emerald green with a vinyl record and note). */
 export const DEFAULT_COVER: string = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300" preserveAspectRatio="xMidYMid slice">
   <defs>
     <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#2b0b4d"/><stop offset="0.55" stop-color="#7c1fd6"/><stop offset="1" stop-color="#e040fb"/>
+      <stop offset="0" stop-color="#07140f"/><stop offset="0.55" stop-color="#0f5132"/><stop offset="1" stop-color="#22c55e"/>
     </linearGradient>
     <radialGradient id="glow" cx="0.5" cy="0.42" r="0.62">
-      <stop offset="0" stop-color="#ff6ff7" stop-opacity="0.55"/><stop offset="1" stop-color="#ff6ff7" stop-opacity="0"/>
+      <stop offset="0" stop-color="#86efac" stop-opacity="0.45"/><stop offset="1" stop-color="#86efac" stop-opacity="0"/>
     </radialGradient>
   </defs>
   <rect width="300" height="300" fill="url(#g)"/>
@@ -24,8 +24,8 @@ export const DEFAULT_COVER: string = 'data:image/svg+xml;charset=utf-8,' + encod
     <circle cx="150" cy="150" r="72" stroke-width="2"/>
     <circle cx="150" cy="150" r="54" stroke-width="2"/>
   </g>
-  <circle cx="150" cy="150" r="38" fill="#1a0630" stroke="#ffffff" stroke-opacity="0.55" stroke-width="4"/>
-  <circle cx="150" cy="150" r="10" fill="#ff7cf5"/>
+  <circle cx="150" cy="150" r="38" fill="#04130b" stroke="#ffffff" stroke-opacity="0.55" stroke-width="4"/>
+  <circle cx="150" cy="150" r="10" fill="#a3e635"/>
   <path d="M199 70 v86 a20 20 0 1 1 -12 -18 V92 l-44 10 v78 a20 20 0 1 1 -12 -18 V82 z" fill="#ffffff" fill-opacity="0.92"/>
   </svg>`
 )

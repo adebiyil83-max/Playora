@@ -1,29 +1,41 @@
-import { useRef, useState, useMemo } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useRef, useState, useMemo, useEffect } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useStore } from '../store'
 import { formatTime } from '../utils/format'
 import { addSessionRoot } from '../utils/device'
 import { nativeMediaSupported } from '../utils/nativeMedia'
-import { buildSeries, episodeLabel, isMovie, nextEpisode, seriesInfoOf } from '../utils/videoOrg'
-import type { VideoItem } from '../types'
+import {
+  buildSeries, episodeLabel, nextEpisode, seriesInfoOf, videoCategoryOf,
+} from '../utils/videoOrg'
+import type { VideoCategory, VideoItem } from '../types'
 import {
   Play, Heart, Trash2, Upload, Search, Video as VideoIcon, FolderOpen, ArrowLeft,
-  CheckCircle2, Circle, Clock, ListVideo, Tv, Layers,
+  CheckCircle2, Circle, Clock, ListVideo, Tv, Layers, Film, Clapperboard, ChevronRight,
 } from 'lucide-react'
 
 const VIEWS = [
   { id: 'all', label: 'All Videos' },
-  { id: 'series', label: 'Series' },
   { id: 'movies', label: 'Movies' },
+  { id: 'series', label: 'Series' },
+  { id: 'shorts', label: 'Short Videos' },
+  { id: 'continue', label: 'Continue Watching' },
   { id: 'folders', label: 'Folders' },
   { id: 'watchlist', label: 'Watchlist' },
   { id: 'collections', label: 'Collections' },
   { id: 'added', label: 'Recently Added' },
   { id: 'watched', label: 'Recently Watched' },
   { id: 'fav', label: 'Favourites' },
-  { id: 'continue', label: 'Continue Watching' },
 ] as const
 type View = typeof VIEWS[number]['id']
+
+const CATEGORY_VIEWS: { id: View; label: string; icon: React.ReactNode }[] = [
+  { id: 'all', label: 'All', icon: <Layers size={15} /> },
+  { id: 'movies', label: 'Movies', icon: <Film size={15} /> },
+  { id: 'series', label: 'Series', icon: <Tv size={15} /> },
+  { id: 'shorts', label: 'Short Videos', icon: <Clapperboard size={15} /> },
+]
+
+const CATEGORY_LABEL: Record<VideoCategory, string> = { movie: 'Movie', series: 'Series', short: 'Short video' }
 
 function folderKey(v: VideoItem): string {
   if (v.path) {
@@ -39,6 +51,7 @@ export default function Videos() {
   const watchlist = useStore(s => s.watchlist)
   const collections = useStore(s => s.collections)
   const removeVideo = useStore(s => s.removeVideo)
+  const updateVideo = useStore(s => s.updateVideo)
   const toggleFav = useStore(s => s.toggleFavoriteVideo)
   const toggleWatched = useStore(s => s.toggleVideoWatched)
   const addToWatchlist = useStore(s => s.addToWatchlist)
@@ -47,14 +60,32 @@ export default function Videos() {
   const removeFromCollection = useStore(s => s.removeFromCollection)
   const playVideo = useStore(s => s.playVideo)
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const fileRef = useRef<HTMLInputElement>(null)
   const [q, setQ] = useState('')
-  const [view, setView] = useState<View>('all')
+  const [view, setViewState] = useState<View>(() => {
+    const v = searchParams.get('view')
+    return VIEWS.some(x => x.id === v) ? (v as View) : 'all'
+  })
   const [drill, setDrill] = useState<string | null>(null)
   const [formatF, setFormatF] = useState('')
   const [statusF, setStatusF] = useState<'all' | 'unwatched' | 'watched' | 'progress'>('all')
   const [sort, setSort] = useState<'name' | 'date' | 'duration' | 'size'>('name')
   const [toAdd, setToAdd] = useState('')
+
+  // Keep the view in the URL so Home shortcuts and back navigation open the right category.
+  const setView = (next: View) => {
+    setViewState(next)
+    setDrill(null)
+    if (next === 'all') setSearchParams({}, { replace: true })
+    else setSearchParams({ view: next }, { replace: true })
+  }
+  useEffect(() => {
+    const v = searchParams.get('view')
+    const next: View = VIEWS.some(x => x.id === v) ? (v as View) : 'all'
+    setViewState(prev => (prev === next ? prev : next))
+    setDrill(null)
+  }, [searchParams])
 
   const inWatchlist = (id: string) => watchlist.some(w => w.videoId === id)
 
@@ -65,7 +96,14 @@ export default function Videos() {
   }
 
   const formats = useMemo(() => Array.from(new Set(videos.map(v => (v.format || '').toLowerCase()).filter(Boolean))).sort(), [videos])
-  const series = useMemo(() => buildSeries(videos.filter(matches)), [videos, q])
+  const searched = useMemo(() => videos.filter(matches), [videos, q])
+  const series = useMemo(() => buildSeries(searched.filter(v => videoCategoryOf(v) === 'series')), [searched])
+
+  const counts = useMemo(() => {
+    const c = { all: videos.length, movie: 0, series: 0, short: 0 }
+    for (const v of videos) c[videoCategoryOf(v)]++
+    return c
+  }, [videos])
 
   const applyFilters = (list: VideoItem[]) => {
     let out = list
@@ -82,12 +120,13 @@ export default function Videos() {
   }
 
   const filtered = useMemo(() => {
-    let list = videos.filter(matches)
+    let list = searched
     if (view === 'series' && drill) {
       const grp = series.find(g => g.name === drill)
       list = grp ? grp.videos : []
     } else if (view === 'folders' && drill) list = list.filter(v => folderKey(v) === drill)
-    else if (view === 'movies') list = list.filter(isMovie)
+    else if (view === 'movies') list = list.filter(v => videoCategoryOf(v) === 'movie')
+    else if (view === 'shorts') list = list.filter(v => videoCategoryOf(v) === 'short')
     else if (view === 'fav') list = list.filter(v => v.favorite)
     else if (view === 'watchlist') list = list.filter(v => inWatchlist(v.id))
     else if (view === 'continue') list = list.filter(v => v.position > 2 && v.lastWatchedAt && !v.watched)
@@ -100,13 +139,13 @@ export default function Videos() {
     if (view === 'continue') return [...list].sort((a, b) => (b.lastWatchedAt || 0) - (a.lastWatchedAt || 0))
     if (view === 'series' && drill) return list
     return applyFilters(list)
-  }, [videos, q, view, drill, formatF, statusF, sort, series, watchlist, collections])
+  }, [searched, view, drill, formatF, statusF, sort, series, watchlist, collections])
 
   const folders = useMemo(() => {
     const map = new Map<string, number>()
-    videos.filter(matches).forEach(v => { const k = folderKey(v); map.set(k, (map.get(k) || 0) + 1) })
+    searched.forEach(v => { const k = folderKey(v); map.set(k, (map.get(k) || 0) + 1) })
     return Array.from(map.entries()).map(([key, count]) => ({ key, count })).sort((a, b) => a.key.localeCompare(b.key))
-  }, [videos, q])
+  }, [searched])
 
   const pickFiles = (files: FileList | null) => {
     if (files?.length) addSessionRoot(files, { name: 'Selected files' })
@@ -117,9 +156,23 @@ export default function Videos() {
     navigate('/video/' + v.id)
   }
 
+  const setCategory = (v: VideoItem, value: string) => {
+    updateVideo(v.id, { manualCategory: value === 'auto' ? undefined : (value as VideoCategory) })
+  }
+
   const showGroups = (view === 'series' || view === 'folders' || view === 'collections') && !drill
   const showFilters = !showGroups && view !== 'series'
   const activeSeries = view === 'series' && drill ? series.find(g => g.name === drill) : null
+
+  const emptyText: Record<string, string> = {
+    movies: 'No movies yet. Videos that are 30 minutes or longer (and are not series episodes) appear here.',
+    series: 'No series detected. Files like "Show Name S01E02.mp4" (also "1x02" or "Season 1 Episode 2") are grouped into series automatically. You can also set any video to Series from its card.',
+    shorts: 'No short videos yet. Videos shorter than 30 minutes appear here.',
+    continue: 'Start a video and it will appear here so you can resume it.',
+    fav: 'Tap the heart on a video to add it to favourites.',
+    watchlist: 'Open a video card and press the watchlist button (clock) to add it here.',
+    folders: 'No folders yet. Add videos or connect a device folder in Settings → Device storage & files.',
+  }
 
   return (
     <div className="fade-in">
@@ -128,30 +181,38 @@ export default function Videos() {
         <button className="btn btn-primary" onClick={() => fileRef.current?.click()}>
           <Upload size={16} /> Add videos
         </button>
-        <input ref={fileRef} type="file" multiple accept="video/*,.srt,.vtt" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => { pickFiles(e.target.files); e.target.value = '' }} />
+        <input ref={fileRef} type="file" multiple accept="video/*,.srt,.vtt" style={{ position: 'absolute', opacity: 0, width: 0, height: 0, pointerEvents: 'none' }} onChange={e => { pickFiles(e.target.files); e.target.value = '' }} />
       </div>
 
-      <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
-        {VIEWS.map(v => (
-          <button key={v.id} className={'chip' + (view === v.id ? ' active' : '')} onClick={() => { setView(v.id); setDrill(null) }}>{v.label}</button>
+      <div className="cat-bar" role="tablist" aria-label="Video categories">
+        {CATEGORY_VIEWS.map(c => (
+          <button key={c.id} role="tab" aria-selected={view === c.id} className={'cat-tab' + (view === c.id ? ' active' : '')} onClick={() => setView(c.id)}>
+            {c.icon} {c.label}
+            <span style={{ opacity: .75, fontSize: 11 }}>
+              {c.id === 'all' ? counts.all : c.id === 'movies' ? counts.movie : c.id === 'series' ? counts.series : counts.short}
+            </span>
+          </button>
         ))}
       </div>
 
-      <div className="row" style={{ gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
-        <div className="searchbar" style={{ flex: 1, maxWidth: 'none', margin: 0 }}>
-          <Search size={16} />
-          <input placeholder="Search videos, files, folders, series…" value={q} onChange={e => setQ(e.target.value)} />
+      <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 14 }}>
+        <div className="searchbar" style={{ marginLeft: 0, maxWidth: 280, flex: '1 1 180px', padding: '6px 12px' }}>
+          <Search size={15} />
+          <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search videos…" aria-label="Search videos" />
         </div>
+        {VIEWS.filter(v => !CATEGORY_VIEWS.some(c => c.id === v.id)).map(v => (
+          <button key={v.id} className={'chip' + (view === v.id ? ' active' : '')} onClick={() => setView(v.id)}>{v.label}</button>
+        ))}
       </div>
 
-      {showFilters && videos.length > 0 && (
+      {showFilters && (
         <div className="row" style={{ gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
           <select className="select" style={{ width: 'auto', padding: '7px 10px', fontSize: 12 }} value={formatF} onChange={e => setFormatF(e.target.value)} aria-label="Filter by format">
-            <option value="">Format: All</option>
+            <option value="">All formats</option>
             {formats.map(f => <option key={f} value={f}>{f.toUpperCase()}</option>)}
           </select>
           <select className="select" style={{ width: 'auto', padding: '7px 10px', fontSize: 12 }} value={statusF} onChange={e => setStatusF(e.target.value as any)} aria-label="Filter by watch status">
-            <option value="all">Status: All</option>
+            <option value="all">Any status</option>
             <option value="unwatched">Unwatched</option>
             <option value="watched">Watched</option>
             <option value="progress">In progress</option>
@@ -176,7 +237,7 @@ export default function Videos() {
         </div>
       )}
 
-      {drill && !showGroups && view !== 'collections' && (
+      {view === 'series' && !drill && showGroups ? null : drill && !showGroups && view !== 'collections' && (
         <div className="row" style={{ gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
           <button className="btn btn-ghost" onClick={() => setDrill(null)}><ArrowLeft size={15} /> {view === 'series' ? 'Series' : 'Folders'}</button>
           <strong>{drill}</strong>
@@ -213,7 +274,7 @@ export default function Videos() {
           series.length === 0 ? (
             <div className="empty">
               <h3>No series detected</h3>
-              <p>Name files like "Show Name S01E02.mp4" (or "S01E02", "1x02", "Season 1 Episode 2"). PLAYORA groups them into series, seasons and episodes automatically.</p>
+              <p>{emptyText.series}</p>
             </div>
           ) : (
             <div className="grid">
@@ -223,16 +284,15 @@ export default function Videos() {
                 return (
                   <div key={g.name} className="card media-card" onClick={() => setDrill(g.name)}>
                     <div className="media-thumb" style={{ aspectRatio: '16/9', position: 'relative' }}>
-                      {g.videos.find(v => v.thumbnail)?.thumbnail ? <img src={g.videos.find(v => v.thumbnail)!.thumbnail!} alt="" /> : <Tv size={30} color="var(--fg-muted)" />}
-                      <span style={{ position: 'absolute', right: 6, top: 6, background: 'rgba(0,0,0,.7)', color: '#fff', fontSize: 11, padding: '2px 7px', borderRadius: 999 }}>{g.seasons.length} season{g.seasons.length === 1 ? '' : 's'}</span>
+                      {g.videos.find(v => v.thumbnail)?.thumbnail ? <img src={g.videos.find(v => v.thumbnail)!.thumbnail!} alt="" loading="lazy" /> : <Tv size={30} color="var(--accent)" />}
+                      <span style={{ position: 'absolute', right: 6, top: 6, background: 'rgba(0,0,0,.72)', color: '#fff', fontSize: 11, padding: '2px 7px', borderRadius: 999 }}>{g.seasons.length} season{g.seasons.length === 1 ? '' : 's'}</span>
+                      <div className="play-overlay"><Play size={28} color="white" /></div>
+                      <span className="vp-card-progress"><span style={{ width: pct + '%' }} /></span>
                     </div>
                     <div className="media-info">
                       <div className="media-title">{g.name}</div>
                       <div className="media-sub">{g.watchedCount} of {total} watched</div>
-                      <div style={{ height: 4, borderRadius: 4, background: 'var(--bg-hover)', marginTop: 6, overflow: 'hidden' }}>
-                        <div style={{ width: pct + '%', height: '100%', background: 'var(--accent)' }} />
-                      </div>
-                      {g.next && <div style={{ fontSize: 11, color: 'var(--fg-muted)', marginTop: 4 }}>Next: {episodeLabel(g.next)}</div>}
+                      {g.next && <div style={{ fontSize: 11, color: 'var(--accent)', marginTop: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>Next: {episodeLabel(g.next)}</div>}
                     </div>
                   </div>
                 )
@@ -241,7 +301,7 @@ export default function Videos() {
           )
         ) : (
           folders.length === 0 ? (
-            <div className="empty"><h3>No folders yet</h3><p>Add videos or connect a device folder in Settings → Device storage & files.</p></div>
+            <div className="empty"><h3>No folders yet</h3><p>{emptyText.folders}</p></div>
           ) : (
             <div className="grid">
               {folders.map(g => (
@@ -284,7 +344,7 @@ export default function Videos() {
                   {filtered.map(v => (
                     <div key={v.id} className="card media-card">
                       <div className="media-thumb vp-card-thumb" style={{ aspectRatio: '16/9' }} onClick={() => openVideo(v, filtered)}>
-                        {v.thumbnail ? <img src={v.thumbnail} alt={v.name} loading="lazy" /> : <div className="thumb-fallback"><VideoIcon size={26} color="#e879f9" /></div>}
+                        {v.thumbnail ? <img src={v.thumbnail} alt={v.name} loading="lazy" /> : <div className="thumb-fallback"><VideoIcon size={26} color="var(--accent)" /></div>}
                         <div className="play-overlay"><Play size={28} color="white" /></div>
                         <span className="vp-card-progress"><span style={{ width: (v.watched ? 100 : v.duration > 0 ? Math.min(100, (v.position / v.duration) * 100) : 0) + '%' }} /></span>
                       </div>
@@ -305,25 +365,34 @@ export default function Videos() {
       ) : view === 'series' && drill && activeSeries ? (
         <div>
           {activeSeries.seasons.map(s => (
-            <div key={s.season} style={{ marginBottom: 16 }}>
-              <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 6 }}>Season {s.season}</div>
-              {s.videos.map((v, idx) => {
+            <div key={s.season} style={{ marginBottom: 18 }}>
+              <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+                <div style={{ fontWeight: 700, fontSize: 14 }}>Season {s.season}</div>
+                <span style={{ fontSize: 11, color: 'var(--fg-muted)' }}>{s.videos.length} episode{s.videos.length === 1 ? '' : 's'}</span>
+              </div>
+              {s.videos.map(v => {
                 const next = nextEpisode(videos, v)
+                const info = seriesInfoOf(v)
                 return (
-                  <div key={v.id} className="list-row" onClick={() => openVideo(v, s.videos)}>
-                    <div className="thumb" style={{ width: 76, height: 44, position: 'relative' }}>
-                      {v.thumbnail ? <img src={v.thumbnail} alt="" /> : <VideoIcon size={18} color="var(--fg-muted)" />}
-                      <span style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', background: 'rgba(0,0,0,.25)', color: '#fff' }}><Play size={16} /></span>
+                  <div key={v.id} className="list-row" onClick={() => openVideo(v, s.videos)} style={{ cursor: 'pointer', borderColor: v.watched ? 'transparent' : undefined }}>
+                    <div className="thumb" style={{ width: 88, height: 50, position: 'relative', flexShrink: 0 }}>
+                      {v.thumbnail ? <img src={v.thumbnail} alt="" loading="lazy" /> : <VideoIcon size={18} color="var(--fg-muted)" />}
+                      <span style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', background: 'rgba(0,0,0,.28)', color: '#fff' }}><Play size={16} /></span>
+                      {v.position > 2 && !v.watched && v.duration > 0 && (
+                        <span className="vp-card-progress"><span style={{ width: Math.min(100, (v.position / v.duration) * 100) + '%' }} /></span>
+                      )}
                     </div>
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontWeight: 600, fontSize: 13, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{episodeLabel(v)}</div>
-                      <div style={{ fontSize: 11, color: 'var(--fg-muted)' }}>
+                      <div style={{ fontWeight: 600, fontSize: 13, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {info ? `S${String(info.season).padStart(2, '0')}E${String(info.episode).padStart(2, '0')}` : ''}
+                        {info?.episodeTitle ? <span style={{ fontWeight: 400, color: 'var(--fg-muted)' }}> · {info.episodeTitle}</span> : (!info ? episodeLabel(v) : null)}
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--fg-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                         {v.duration ? formatTime(v.duration) : 'Duration unknown'}
                         {v.position > 2 && !v.watched ? ` · Resume at ${formatTime(v.position)}` : ''}
                         {v.watched ? ' · Watched' : ''}
                       </div>
                     </div>
-                    {idx === 0 && <span style={{ fontSize: 10, color: 'var(--fg-muted)' }}>S{String(s.season).padStart(2, '0')}</span>}
                     <button className="btn-icon" onClick={e => { e.stopPropagation(); toggleWatched(v.id) }} title={v.watched ? 'Mark as not watched' : 'Mark as watched'} aria-label="Toggle watched" style={{ color: v.watched ? 'var(--success)' : 'inherit' }}>
                       {v.watched ? <CheckCircle2 size={17} /> : <Circle size={17} />}
                     </button>
@@ -340,11 +409,7 @@ export default function Videos() {
           <p>
             {videos.length === 0
               ? 'Add your device Movies folder to scan it automatically, or pick files with "Add videos".'
-              : view === 'continue' ? 'Start a video and it will appear here so you can resume it.'
-                : view === 'fav' ? 'Tap the heart on a video to add it to favourites.'
-                  : view === 'watchlist' ? 'Open a video card and press the watchlist button (clock) to add it here.'
-                    : view === 'movies' ? 'No movies found. Files that do not look like TV episodes appear here.'
-                      : 'No videos match this view, filter or search.'}
+              : emptyText[view] || 'No videos match this view, filter or search.'}
           </p>
           {videos.length === 0 && (
             <div className="row" style={{ gap: 8, justifyContent: 'center', marginTop: 10 }}>
@@ -354,49 +419,71 @@ export default function Videos() {
         </div>
       ) : (
         <div className="grid">
-          {filtered.map(v => (
-            <div key={v.id} className="card media-card" onClick={() => openVideo(v, filtered)} style={{ cursor: 'pointer' }}>
-              <div className="media-thumb vp-card-thumb" style={{ aspectRatio: '16/9', position: 'relative' }}>
-                {v.thumbnail ? <img src={v.thumbnail} alt={v.name} loading="lazy" /> : <div className="thumb-fallback"><VideoIcon size={26} color="#e879f9" /><span>{(v.format || 'VIDEO').toUpperCase()}</span></div>}
-                <div className="play-overlay"><Play size={28} color="white" /></div>
-                {v.duration > 0 && (
-                  <span style={{ position: 'absolute', right: 6, bottom: 8, background: 'rgba(0,0,0,.78)', color: '#fff', fontSize: 11, padding: '1px 6px', borderRadius: 6 }}>{formatTime(v.duration)}</span>
-                )}
-                {v.watched && (
-                  <span style={{ position: 'absolute', left: 6, top: 6, background: 'rgba(34,197,94,.9)', color: '#fff', fontSize: 10, padding: '2px 6px', borderRadius: 6 }}>Completed</span>
-                )}
-                {!v.watched && seriesInfoOf(v) && (
-                  <span style={{ position: 'absolute', left: 6, top: 6, background: 'rgba(0,0,0,.7)', color: '#fff', fontSize: 10, padding: '2px 6px', borderRadius: 6 }}>Series</span>
-                )}
-                <span className="vp-card-progress"><span style={{ width: (v.watched ? 100 : v.duration > 0 ? Math.min(100, (v.position / v.duration) * 100) : 0) + '%' }} /></span>
-              </div>
-              <div className="media-info">
-                <div className="media-title" title={v.name}>{v.name}</div>
-                <div className="media-sub">
-                  {[v.duration > 0 ? formatTime(v.duration) : null, v.width && v.height ? `${v.width}×${v.height}` : null, v.format ? v.format.toUpperCase() : null].filter(Boolean).join(' • ') || 'Video'}
+          {filtered.map(v => {
+            const cat = videoCategoryOf(v)
+            const info = seriesInfoOf(v)
+            return (
+              <div key={v.id} className="card media-card" onClick={() => openVideo(v, filtered)} style={{ cursor: 'pointer' }}>
+                <div className="media-thumb vp-card-thumb" style={{ aspectRatio: '16/9', position: 'relative' }}>
+                  {v.thumbnail ? <img src={v.thumbnail} alt={v.name} loading="lazy" /> : <div className="thumb-fallback"><VideoIcon size={26} color="var(--accent)" /><span>{(v.format || 'VIDEO').toUpperCase()}</span></div>}
+                  <div className="play-overlay"><Play size={28} color="white" /></div>
+                  {v.duration > 0 && (
+                    <span style={{ position: 'absolute', right: 6, bottom: 8, background: 'rgba(0,0,0,.78)', color: '#fff', fontSize: 11, padding: '1px 6px', borderRadius: 6 }}>{formatTime(v.duration)}</span>
+                  )}
+                  {v.watched && (
+                    <span style={{ position: 'absolute', left: 6, top: 6, background: 'var(--accent)', color: 'var(--accent-ink)', fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 6 }}>Completed</span>
+                  )}
+                  {!v.watched && cat === 'series' && info && (
+                    <span style={{ position: 'absolute', left: 6, top: 6, background: 'rgba(0,0,0,.72)', color: '#a7f3c4', fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 6 }}>S{String(info.season).padStart(2, '0')}E{String(info.episode).padStart(2, '0')}</span>
+                  )}
+                  <span className="vp-card-progress"><span style={{ width: (v.watched ? 100 : v.duration > 0 ? Math.min(100, (v.position / v.duration) * 100) : 0) + '%' }} /></span>
                 </div>
-                <div className="media-sub">
-                  {v.watched ? 'Completed' : v.position > 2 ? `Resume at ${formatTime(v.position)}` + (v.duration > 0 ? ' · ' + Math.round((v.position / v.duration) * 100) + '% watched' : '') : v.lastWatchedAt ? 'Last watched: not started' : 'Not started'}
+                <div className="media-info">
+                  <div className="media-title" title={v.name}>{v.name}</div>
+                  <div className="media-sub">
+                    {[v.duration > 0 ? formatTime(v.duration) : null, v.width && v.height ? `${v.width}×${v.height}` : null, v.format ? v.format.toUpperCase() : null].filter(Boolean).join(' • ') || 'Video'}
+                  </div>
+                  <div className="media-sub">
+                    {v.watched ? 'Completed' : v.position > 2 ? `Resume at ${formatTime(v.position)}` + (v.duration > 0 ? ' · ' + Math.round((v.position / v.duration) * 100) + '% watched' : '') : v.lastWatchedAt ? 'Last watched: not started' : 'Not started'}
+                  </div>
+                  <div className="row" style={{ gap: 5, marginTop: 6, flexWrap: 'wrap' }}>
+                    <span className="cat-badge">{CATEGORY_LABEL[cat]}</span>
+                    <select
+                      className="cat-select"
+                      aria-label={'Category for ' + v.name}
+                      title="Change category"
+                      value={v.manualCategory || 'auto'}
+                      onClick={e => e.stopPropagation()}
+                      onChange={e => { e.stopPropagation(); setCategory(v, e.target.value) }}
+                      style={{ marginTop: 0 }}
+                    >
+                      <option value="auto">Auto</option>
+                      <option value="movie">Movie</option>
+                      <option value="series">Series</option>
+                      <option value="short">Short video</option>
+                    </select>
+                  </div>
                 </div>
-              </div>
-              <div className="row" style={{ padding: '0 8px 8px', gap: 2 }}>
-                <button className="btn-icon" onClick={e => { e.stopPropagation(); toggleFav(v.id) }} style={{ color: v.favorite ? 'var(--danger)' : 'inherit' }} aria-label="Favourite" title="Favourite">
-                  <Heart size={14} fill={v.favorite ? 'currentColor' : 'none'} />
-                </button>
-                <button className="btn-icon" onClick={e => { e.stopPropagation(); inWatchlist(v.id) ? removeFromWatchlist(v.id) : addToWatchlist(v.id) }} style={{ color: inWatchlist(v.id) ? 'var(--accent)' : 'inherit' }} aria-label="Watchlist" title={inWatchlist(v.id) ? 'Remove from watchlist' : 'Add to watchlist'}>
-                  <Clock size={14} fill={inWatchlist(v.id) ? 'currentColor' : 'none'} />
-                </button>
-                <button className="btn-icon" onClick={e => { e.stopPropagation(); toggleWatched(v.id) }} style={{ color: v.watched ? 'var(--success)' : 'inherit' }} aria-label="Toggle watched" title={v.watched ? 'Mark as not watched' : 'Mark as watched'}>
-                  {v.watched ? <CheckCircle2 size={15} /> : <Circle size={15} />}
-                </button>
-                {v.source !== 'device' && (
-                  <button className="btn-icon" onClick={e => { e.stopPropagation(); removeVideo(v.id) }} aria-label="Remove from library" title="Remove from library">
-                    <Trash2 size={14} />
+                <div className="row" style={{ padding: '0 8px 8px', gap: 2 }}>
+                  <button className="btn-icon" onClick={e => { e.stopPropagation(); toggleFav(v.id) }} style={{ color: v.favorite ? 'var(--danger)' : 'inherit' }} aria-label="Favourite" title="Favourite">
+                    <Heart size={14} fill={v.favorite ? 'currentColor' : 'none'} />
                   </button>
-                )}
+                  <button className="btn-icon" onClick={e => { e.stopPropagation(); inWatchlist(v.id) ? removeFromWatchlist(v.id) : addToWatchlist(v.id) }} style={{ color: inWatchlist(v.id) ? 'var(--accent)' : 'inherit' }} aria-label="Watchlist" title={inWatchlist(v.id) ? 'Remove from watchlist' : 'Add to watchlist'}>
+                    <Clock size={14} fill={inWatchlist(v.id) ? 'currentColor' : 'none'} />
+                  </button>
+                  <button className="btn-icon" onClick={e => { e.stopPropagation(); toggleWatched(v.id) }} style={{ color: v.watched ? 'var(--success)' : 'inherit' }} aria-label="Toggle watched" title={v.watched ? 'Mark as not watched' : 'Mark as watched'}>
+                    {v.watched ? <CheckCircle2 size={15} /> : <Circle size={15} />}
+                  </button>
+                  {v.source !== 'device' && (
+                    <button className="btn-icon" onClick={e => { e.stopPropagation(); removeVideo(v.id) }} aria-label="Remove from library" title="Remove from library">
+                      <Trash2 size={14} />
+                    </button>
+                  )}
+                  <span style={{ marginLeft: 'auto', color: 'var(--fg-muted)', display: 'inline-flex' }}><ChevronRight size={15} /></span>
+                </div>
               </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
     </div>

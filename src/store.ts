@@ -13,7 +13,7 @@ export const DEFAULT_PLAYER_CONTROLS = ['prev', 'play', 'next', 'queue']
 
 const defaultSettings: AppSettings = {
   theme: 'dark',
-  accent: 'purple',
+  accent: 'green',
   customAccent: null,
   playbackSpeed: 1,
   sleepTimerMinutes: null,
@@ -668,6 +668,8 @@ export const useStore = create<AppState>()(
         settings.gestures = { ...current.settings.gestures, ...((p.settings || {}).gestures || {}) }
         settings.videoColour = { ...current.settings.videoColour, ...((p.settings || {}).videoColour || {}) }
         settings.subtitlePrefs = { ...current.settings.subtitlePrefs, ...((p.settings || {}).subtitlePrefs || {}) }
+        // Brand refresh: the old purple default becomes the new PLAYORA green.
+        if (!settings.accent || (settings.accent as string) === 'purple') settings.accent = 'green'
         if (!Array.isArray(settings.dashboardWidgets) || !settings.dashboardWidgets.length) settings.dashboardWidgets = [...DASHBOARD_WIDGETS]
         if (!Array.isArray(settings.bottomNav) || settings.bottomNav.length < 2) settings.bottomNav = [...DEFAULT_BOTTOM_NAV]
         // Settings/More swap: the old bottom-bar Settings slot becomes More. The Settings page opens from the top bar.

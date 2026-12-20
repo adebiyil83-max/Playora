@@ -9,18 +9,18 @@
     <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
         android:layout_weight="1" android:orientation="vertical" android:layout_marginStart="10dp">
         <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-            android:text="PLAYORA VIDEO" android:textSize="9sp" android:textStyle="bold" android:textColor="#E879F9" android:letterSpacing="0.12" />
+            android:text="PLAYORA VIDEO" android:textSize="9sp" android:textStyle="bold" android:textColor="#A3E635" android:letterSpacing="0.12" />
         <TextView android:id="@+id/widget_title" android:layout_width="match_parent" android:layout_height="wrap_content"
             android:singleLine="true" android:ellipsize="end" android:textSize="14sp" android:textStyle="bold" android:textColor="#FFFFFF" />
         <TextView android:id="@+id/widget_artist" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:singleLine="true" android:ellipsize="end" android:textSize="11sp" android:textColor="#C4B5FD" />
+            android:singleLine="true" android:ellipsize="end" android:textSize="11sp" android:textColor="#A7C7B2" />
         <ProgressBar android:id="@+id/widget_progress" style="?android:attr/progressBarStyleHorizontal"
             android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="5dp"
-            android:max="1000" android:indeterminate="false" android:progressTint="#E879F9" android:progressBackgroundTint="#2A1A4A" />
+            android:max="1000" android:indeterminate="false" android:progressTint="#22C55E" android:progressBackgroundTint="#213329" />
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
             android:orientation="horizontal" android:gravity="center_vertical" android:layout_marginTop="2dp">
             <TextView android:id="@+id/widget_time" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:textSize="10sp" android:textColor="#A78BFA" android:text="0:00" />
+                android:textSize="10sp" android:textColor="#86EFAC" android:text="0:00" />
             <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
             <ImageView android:id="@+id/widget_prev" android:layout_width="30dp" android:layout_height="30dp"
                 android:padding="6dp" android:src="@drawable/ic_w_prev" android:background="@drawable/widget_btn_bg"
@@ -34,7 +34,7 @@
                 android:contentDescription="@string/widget_next" />
             <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
             <TextView android:id="@+id/widget_duration" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:textSize="10sp" android:textColor="#A78BFA" android:text="0:00" />
+                android:textSize="10sp" android:textColor="#86EFAC" android:text="0:00" />
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>

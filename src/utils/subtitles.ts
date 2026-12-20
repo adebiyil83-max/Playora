@@ -271,7 +271,7 @@ export function extractEmbeddedSubtitles(url: string): Promise<EmbeddedTrack[]> 
 // ---------------------------------------------------------------------------
 
 const OS_BASE = 'https://api.opensubtitles.com/api/v1'
-const OS_UA = 'PLAYORA v4.3.0'
+const OS_UA = 'PLAYORA v4.4.0'
 
 const LANGUAGE_NAMES: Record<string, string> = {
   en: 'English', fr: 'French', es: 'Spanish', de: 'German', pt: 'Portuguese', it: 'Italian', ar: 'Arabic',

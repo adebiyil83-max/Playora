@@ -9,11 +9,11 @@
     <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
         android:layout_weight="1" android:orientation="vertical" android:layout_marginStart="8dp">
         <TextView android:id="@+id/widget_brand" android:layout_width="wrap_content" android:layout_height="wrap_content"
-            android:text="PLAYORA" android:textSize="8sp" android:textStyle="bold" android:textColor="#E879F9" android:letterSpacing="0.12" />
+            android:text="PLAYORA" android:textSize="8sp" android:textStyle="bold" android:textColor="#A3E635" android:letterSpacing="0.12" />
         <TextView android:id="@+id/widget_title" android:layout_width="match_parent" android:layout_height="wrap_content"
             android:singleLine="true" android:ellipsize="end" android:textSize="12sp" android:textStyle="bold" android:textColor="#FFFFFF" />
         <TextView android:id="@+id/widget_artist" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:singleLine="true" android:ellipsize="end" android:textSize="10sp" android:textColor="#C4B5FD" />
+            android:singleLine="true" android:ellipsize="end" android:textSize="10sp" android:textColor="#A7C7B2" />
     </LinearLayout>
     <ImageView android:id="@+id/widget_prev" android:layout_width="30dp" android:layout_height="30dp"
         android:padding="6dp" android:src="@drawable/ic_w_prev" android:background="@drawable/widget_btn_bg"

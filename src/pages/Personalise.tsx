@@ -15,7 +15,7 @@ const CONTROL_OPTIONS: { id: string; label: string }[] = [
   { id: 'prev', label: 'Previous' }, { id: 'play', label: 'Play / Pause' }, { id: 'next', label: 'Next' }, { id: 'queue', label: 'Queue button' },
   { id: 'favourite', label: 'Favourite' }, { id: 'shuffle', label: 'Shuffle' }, { id: 'repeat', label: 'Repeat' }, { id: 'skip', label: 'Skip (not for me)' },
 ]
-const ACCENTS = ['#7c3aed', '#3b82f6', '#ec4899', '#22c55e', '#f59e0b', '#ef4444', '#14b8a6', '#eab308']
+const ACCENTS = ['#22c55e', '#16a34a', '#0d9488', '#84cc16', '#0ea5e9', '#f59e0b', '#ec4899', '#eab308']
 
 export default function Personalise() {
   const settings = useStore(s => s.settings)

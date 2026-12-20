@@ -29,8 +29,8 @@ export default function Visualizer({ style, height = 84, playing }: { style: Sty
     resize()
     window.addEventListener('resize', resize)
 
-    const accent = () => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#7c3aed'
-    const accent2 = () => getComputedStyle(document.documentElement).getPropertyValue('--accent-2').trim() || '#3b82f6'
+    const accent = () => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#22c55e'
+    const accent2 = () => getComputedStyle(document.documentElement).getPropertyValue('--accent-2').trim() || '#10b981'
 
     const draw = () => {
       if (stopped) return

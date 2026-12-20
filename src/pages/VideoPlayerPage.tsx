@@ -3,6 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom'
 import { useStore } from '../store'
 import { formatTime } from '../utils/format'
 import { nextEpisode, previousEpisode, seriesInfoOf, episodeLabel } from '../utils/videoOrg'
+import { refreshNativeStreamUrls } from '../utils/nativeMedia'
 import {
   hasNative, nativeCast, nativeGetVolume, nativeSetVolume, nativeSetScreenBrightness, nativeSetOrientation,
   nativeStartMediaSession, nativeStopMediaSession, nativeSetPipEnabled, nativeEnterPip,
@@ -140,7 +141,7 @@ export default function VideoPlayerPage() {
   const draggingRef = useRef(false)
   const dragValueRef = useRef<number | null>(null)
   const dragStartRef = useRef<number | null>(null)
-  const timelineDragRef = useRef<{ x: number; startPos: number; width: number } | null>(null)
+  const timelineDragRef = useRef<{ left: number; startPos: number; width: number } | null>(null)
   const durationRef = useRef(0)
   const showControlsRef = useRef(true)
   const lockedRef = useRef(false)
@@ -466,7 +467,32 @@ export default function VideoPlayerPage() {
         setCountdown(8)
       }
     }
-    const onErr = () => { playingRef.current = false; setPlaying(false); setMediaError('This file cannot be decoded by this player. The format may be unsupported here.') }
+    // A local stream URL can become invalid when Android recreates the app process (the media
+    // server picks a new port). On the first error, rebase saved URLs and retry once.
+    let urlRetried = false
+    const onErr = () => {
+      playingRef.current = false
+      setPlaying(false)
+      const cur = useStore.getState().videos.find(x => x.id === videoId)
+      const retry = async () => {
+        if (!urlRetried && cur && cur.source === 'device' && cur.url.startsWith('http://127.0.0.1:')) {
+          urlRetried = true
+          try {
+            await refreshNativeStreamUrls()
+            const next = useStore.getState().videos.find(x => x.id === videoId)
+            if (next && next.url && next.url !== cur.url) {
+              setMediaError('')
+              v.src = next.url
+              v.load()
+              playNow()
+              return
+            }
+          } catch { /* fall through to the error message */ }
+        }
+        setMediaError('This video cannot be played. The file may have moved, or the format is not supported by this player.')
+      }
+      void retry()
+    }
     v.addEventListener('loadedmetadata', onMeta)
     v.addEventListener('timeupdate', onTime)
     v.addEventListener('play', onPlayEv)
@@ -1096,17 +1122,24 @@ export default function VideoPlayerPage() {
   const beginTimelineDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     if (lockedRef.current) return
     e.stopPropagation()
+    // A previous seek schedules a delayed clear; cancel it so a quick new drag is not wiped.
+    if (dragClearTimer.current !== null) { window.clearTimeout(dragClearTimer.current); dragClearTimer.current = null }
     try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId) } catch { /* ignore */ }
     const v = vref.current
     const startPos = v ? (v.currentTime || 0) : position
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
-    timelineDragRef.current = { x: e.clientX, startPos, width: Math.max(1, rect.width) }
+    const dur = durationRef.current || (v && isFinite(v.duration) ? v.duration : 0)
+    const width = Math.max(1, rect.width)
+    // Absolute mapping: the thumb follows the finger directly across the whole bar.
+    const rawTarget = dur > 0 ? ((e.clientX - rect.left) / width) * dur : startPos
+    const target = Math.max(0, Math.min(dur > 0 ? dur : rawTarget, rawTarget))
+    timelineDragRef.current = { left: rect.left, startPos, width }
     draggingRef.current = true
-    dragValueRef.current = startPos
+    dragValueRef.current = target
     dragStartRef.current = startPos
     setDragging(true)
     setDragStart(startPos)
-    setDragTime(startPos)
+    setDragTime(target)
     bump()
   }
   const moveTimelineDrag = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1114,10 +1147,10 @@ export default function VideoPlayerPage() {
     if (!d || !draggingRef.current) return
     e.stopPropagation()
     const dur = durationRef.current || (vref.current && isFinite(vref.current.duration) ? vref.current.duration : 0)
-    // A drag across the full timeline moves 12% of the movie (at least 30 s, at most 4 min).
-    // Small finger movements therefore change only a few seconds; long deliberate drags reach far.
-    const span = Math.min(240, Math.max(30, dur * 0.12))
-    const target = Math.max(0, Math.min(dur || 1e9, d.startPos + ((e.clientX - d.x) / d.width) * span))
+    if (dur <= 0) return
+    // The preview position follows the finger across the full width of the seek bar.
+    const rel = Math.max(0, Math.min(1, (e.clientX - d.left) / d.width))
+    const target = rel * dur
     dragValueRef.current = target
     setDragTime(target)
   }
@@ -1132,7 +1165,7 @@ export default function VideoPlayerPage() {
     setDragging(false)
     const target = dragValueRef.current
     const start = dragStartRef.current
-    if (target !== null && start !== null && Math.abs(target - start) >= 0.5) {
+    if (target !== null && start !== null && Math.abs(target - start) >= 0.25) {
       seekTo(target)
       const delta = Math.round(target - start)
       setSeekToast(`Seeked ${delta >= 0 ? '+' : ''}${delta}s to ${formatTime(target)}`)
@@ -1454,7 +1487,7 @@ export default function VideoPlayerPage() {
               <span className="vp-panel-note">{sp.fontSize}px</span>
               <button type="button" className="vp-chip" onClick={() => setSettings({ subtitlePrefs: { ...sp, fontSize: Math.min(34, sp.fontSize + 2) } })} aria-label="Bigger subtitles">A+</button>
               {(['#ffffff', '#ffe066', '#7df9ff', '#ffb3c1'] as const).map(c => (
-                <button key={c} type="button" onClick={() => setSettings({ subtitlePrefs: { ...sp, color: c } })} aria-label={'Subtitle colour ' + c} title={'Subtitle colour ' + c} style={{ width: 20, height: 20, borderRadius: '50%', background: c, border: (sp.color || '#ffffff') === c ? '2px solid #e879f9' : '2px solid transparent' }} />
+                <button key={c} type="button" onClick={() => setSettings({ subtitlePrefs: { ...sp, color: c } })} aria-label={'Subtitle colour ' + c} title={'Subtitle colour ' + c} style={{ width: 20, height: 20, borderRadius: '50%', background: c, border: (sp.color || '#ffffff') === c ? '2px solid var(--accent)' : '2px solid transparent' }} />
               ))}
               <button type="button" className={'vp-chip' + (sp.position === 'top' ? ' active' : '')} onClick={() => setSettings({ subtitlePrefs: { ...sp, position: sp.position === 'top' ? 'bottom' : 'top' } })}>Pos: {sp.position}</button>
               <button type="button" className={'vp-chip' + (sp.background ? ' active' : '')} onClick={() => setSettings({ subtitlePrefs: { ...sp, background: !sp.background } })}>Background</button>

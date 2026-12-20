@@ -324,8 +324,12 @@ export async function loadStoredRoots() {
 export function pruneStaleDeviceItems() {
   const s = useStore.getState()
   const rootIds = new Set(s.deviceRoots.map((r) => r.id))
-  const staleTracks = s.tracks.filter((t) => t.source === 'device' && (!t.rootId || !rootIds.has(t.rootId))).map((t) => t.id)
-  const staleVideos = s.videos.filter((v) => v.source === 'device' && (!v.rootId || !rootIds.has(v.rootId))).map((v) => v.id)
+  // Native MediaStore items (native-media root) are managed by utils/nativeMedia.ts.
+  // Never prune them here, even when the saved deviceRoots list does not contain the root.
+  const isNativeManaged = (x: { rootId?: string; fileId?: string }) =>
+    x.rootId === 'native-media' || (x.fileId || '').startsWith('native:')
+  const staleTracks = s.tracks.filter((t) => t.source === 'device' && !isNativeManaged(t) && (!t.rootId || !rootIds.has(t.rootId))).map((t) => t.id)
+  const staleVideos = s.videos.filter((v) => v.source === 'device' && !isNativeManaged(v) && (!v.rootId || !rootIds.has(v.rootId))).map((v) => v.id)
   for (const id of staleTracks) s.removeTrack(id)
   for (const id of staleVideos) s.removeVideo(id)
 }

@@ -1,12 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0d241a"/><stop offset="1" stop-color="#050a08"/>
+    </linearGradient>
     <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#d946ef"/>
-      <stop offset="0.5" stop-color="#8b2cf5"/>
-      <stop offset="1" stop-color="#5b21b6"/>
+      <stop offset="0" stop-color="#34d399"/><stop offset="0.55" stop-color="#22c55e"/><stop offset="1" stop-color="#15803d"/>
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="14" fill="#050208"/>
-  <path d="M19 12 H36 C44 12 49 17 49 24 C49 29 46 33 41 34.5 L49 52 H38.5 L32 36 H28 V52 H19 Z M28 20 V28 H35 C37.5 28 39.5 26.5 39.5 24 C39.5 21.5 37.5 20 35 20 Z" fill="url(#g)" stroke="#e879f9" stroke-width="1.5"/>
-  <polygon points="27,20.5 27,27.5 33,24" fill="#fff"/>
+  <rect width="64" height="64" rx="15" fill="url(#bg)"/>
+  <rect x="13" y="13" width="38" height="38" rx="11" fill="url(#g)"/>
+  <path d="M27 22.5 L43.5 32 L27 41.5 Z" fill="#ffffff" stroke="#ffffff" stroke-width="3" stroke-linejoin="round"/>
 </svg>
