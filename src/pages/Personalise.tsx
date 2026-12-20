@@ -135,7 +135,7 @@ export default function Personalise() {
       <div className="card" style={{ marginBottom: 12 }}>
         <h3 style={{ fontSize: 15, marginBottom: 8 }}><Hand size={15} style={{ verticalAlign: 'middle' }} /> Custom gestures</h3>
         {([
-          ['swipeSeek', 'Swipe left or right in the video player to seek 10 seconds', 'Video player'],
+          ['swipeSeek', 'Swipe left or right in the video player to seek continuously', 'Video player'],
           ['doubleTapPlay', 'Double-tap the artwork in the full music player to play or pause', 'Full music player'],
           ['longPressFav', 'Long-press the artwork in the full music player to add or remove a favourite', 'Full music player'],
         ] as const).map(([key, label, where]) => (

@@ -234,7 +234,7 @@ export default function Settings() {
         </Row>
         <Row label="Device media library (Android MediaStore / iOS)">
           {nativeMediaSupported() ? (
-            <button className="btn btn-primary" disabled={devBusy} onClick={nativeScan}><HardDrive size={14} /> Scan device media</button>
+            <button className="btn btn-primary" disabled={devBusy} onClick={nativeScan}><HardDrive size={14} /> Refresh media library</button>
           ) : (
             <span style={{ fontSize: 11, color: 'var(--fg-muted)', textAlign: 'right', maxWidth: 240 }}>
               {isNative() ? 'The native media bridge is not available in this build.' : `Requires the ${nativePlatform() === 'web' ? 'Android or iOS' : nativePlatform()} app. The web build uses folder access and file pickers above.`}

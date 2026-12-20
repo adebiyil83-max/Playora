@@ -125,6 +125,36 @@ function runExclusive<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * Removes device items that are no longer in the Android media library (deleted files).
+ * Only runs for kinds that were scanned and when access is not limited to selected files,
+ * so saved user data is never lost by a partial result.
+ */
+function pruneStaleNative(
+  scannedKinds: ('audio' | 'video')[],
+  foundIds: Record<'audio' | 'video', Set<string>>,
+  diag: NativeScanDiagnostics | null,
+) {
+  try {
+    const limited = !!(diag && (diag.permission as any)?.limitedAccess)
+    if (limited) return
+    const st = useStore.getState()
+    const staleTrackIds = scannedKinds.includes('audio')
+      ? new Set(st.tracks.filter(t => t.source === 'device' && t.rootId === NATIVE_ROOT_ID && !!t.fileId && t.fileId.startsWith('native:') && !foundIds.audio.has(t.fileId)).map(t => t.id))
+      : new Set<string>()
+    const staleVideoIds = scannedKinds.includes('video')
+      ? new Set(st.videos.filter(v => v.source === 'device' && v.rootId === NATIVE_ROOT_ID && !!v.fileId && v.fileId.startsWith('native:') && !foundIds.video.has(v.fileId)).map(v => v.id))
+      : new Set<string>()
+    if (staleTrackIds.size || staleVideoIds.size) {
+      useStore.setState((s) => ({
+        tracks: s.tracks.filter(t => !staleTrackIds.has(t.id)),
+        videos: s.videos.filter(v => !staleVideoIds.has(v.id)),
+      }))
+      console.log('PLAYORA library refresh: removed', staleTrackIds.size, 'music and', staleVideoIds.size, 'videos that are no longer on the device')
+    }
+  } catch { /* keep the library on any error */ }
+}
+
+/**
  * Fresh scan: ask for permission, query MediaStore, save every item to the library at once,
  * then build thumbnails and missing durations in the background.
  * Returns a plain message. Never reports success when no media was retrieved.
@@ -189,10 +219,18 @@ async function doImport(kind: 'audio' | 'video' | 'all', userInitiated: boolean)
   setScan({ found: { audio: foundAudio, video: foundVideo }, diagnostics: diag })
 
   if (permissionError) {
-    const msg = 'Android refused access to the media library. Allow Photos and videos access in Settings, then press Rescan.'
+    const msg = 'Android refused access to the media library. Allow Photos and videos access in Settings, then refresh the media library in Settings.'
     setScan({ phase: 'error', message: msg, detail: describeDiagnostics(diag), ok: false, permissionDenied: true })
     throw new Error(msg)
   }
+
+  // Remove deleted files from the saved library (only after a complete, allowed scan).
+  const foundIds: Record<'audio' | 'video', Set<string>> = { audio: new Set(), video: new Set() }
+  for (const { kind: k, item } of items) {
+    const fid = 'native:' + (item.id || item.uri || item.path || item.name)
+    foundIds[k].add(fid)
+  }
+  pruneStaleNative(kinds, foundIds, diag)
 
   if (!items.length) {
     const msg = kind === 'audio'

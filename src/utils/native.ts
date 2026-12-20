@@ -80,6 +80,21 @@ export interface PlayoraNativeBridge {
   cast?: (payload: string) => void
   /** Scan the local network for DLNA / UPnP / SMB / FTP devices. Returns JSON. */
   scanNetwork?: (type: 'dlna' | 'upnp' | 'smb' | 'ftp' | 'chromecast') => Promise<string> | string
+  /** Android: system music volume, 0..1. */
+  getVolume?: () => Promise<number> | number
+  setVolume?: (value: number) => void
+  /** Android: screen brightness 0..1, or -1 for the system default. */
+  setScreenBrightness?: (value: number) => void
+  /** Android: 'auto' follows phone rotation, 'landscape' / 'portrait' lock, 'default' resets. */
+  setOrientation?: (mode: string) => void
+  /** Android: notification permission for the background playback notification (Android 13+). */
+  requestNotificationPermission?: () => void
+  /** Android: start / update the foreground media playback service and notification. */
+  startMediaSession?: (title: string, playing: boolean, hasPrev: boolean, hasNext: boolean) => void
+  updateMediaSession?: (title: string, playing: boolean, hasPrev: boolean, hasNext: boolean) => void
+  stopMediaSession?: () => void
+  /** Android: save a PNG data URL to the gallery. Returns a message or null. */
+  saveScreenshot?: (dataUrl: string, name: string) => Promise<string | null> | string | null
 }
 
 export function getNative(): PlayoraNativeBridge | null {
@@ -322,3 +337,14 @@ export const nativeScanNetwork = async (type: 'dlna' | 'upnp' | 'smb' | 'ftp' | 
   const raw = await call<string>('scanNetwork', type)
   return parseList(raw)
 }
+export const nativeGetVolume = () => call<number>('getVolume')
+export const nativeSetVolume = (value: number) => call<void>('setVolume', value)
+export const nativeSetScreenBrightness = (value: number) => call<void>('setScreenBrightness', value)
+export const nativeSetOrientation = (mode: 'auto' | 'landscape' | 'portrait' | 'default') => call<void>('setOrientation', mode)
+export const nativeRequestNotificationPermission = () => call<void>('requestNotificationPermission')
+export const nativeStartMediaSession = (title: string, playing: boolean, hasPrev: boolean, hasNext: boolean) =>
+  call<void>('startMediaSession', title, playing, hasPrev, hasNext)
+export const nativeUpdateMediaSession = (title: string, playing: boolean, hasPrev: boolean, hasNext: boolean) =>
+  call<void>('updateMediaSession', title, playing, hasPrev, hasNext)
+export const nativeStopMediaSession = () => call<void>('stopMediaSession')
+export const nativeSaveScreenshot = (dataUrl: string, name: string) => call<string>('saveScreenshot', dataUrl, name)

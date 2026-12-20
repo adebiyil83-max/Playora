@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useStore } from '../store'
 import { formatTime, formatBytes } from '../utils/format'
 import { addSessionRoot } from '../utils/device'
-import { nativeMediaSupported, importNativeMedia } from '../utils/nativeMedia'
+import { nativeMediaSupported } from '../utils/nativeMedia'
 import type { Track } from '../types'
 import { Heart, Trash2, Upload, Search, Music2, FolderOpen, ArrowLeft, Disc3, User, RefreshCw, Play, Shuffle, ListPlus, AudioLines } from 'lucide-react'
 
@@ -115,11 +115,6 @@ export default function Music() {
         <button className="btn btn-primary" onClick={() => fileRef.current?.click()}>
           <Upload size={16} /> Add music
         </button>
-        {nativeMediaSupported() && (
-          <button className="btn btn-ghost" onClick={async () => { try { const m = await importNativeMedia('audio'); flash(m) } catch (e: any) { flash(e?.message || 'Scan failed') } }} title="Scan device media library">
-            <RefreshCw size={16} /> Rescan device
-          </button>
-        )}
         <input ref={fileRef} type="file" multiple accept="audio/*,.srt,.vtt" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => { pickFiles(e.target.files); e.target.value = '' }} />
       </div>
 
@@ -147,9 +142,11 @@ export default function Music() {
 
       {tracks.length === 0 && (
         <div className="card" style={{ padding: 12, marginBottom: 12, fontSize: 13, color: 'var(--fg-muted)' }}>
-          {roots.length === 0
-            ? 'No music found yet. Open the File Manager and add your Music folder (or SD card folder). PLAYORA scans it automatically.'
-            : 'Folders are connected but no music is in the library yet. Press Rescan in the File Manager.'}
+          {nativeMediaSupported()
+            ? 'No music in the library yet. PLAYORA scans the phone once after install and keeps the library updated automatically. If your music is on an SD card, make sure Android Music and audio permission is allowed.'
+            : roots.length === 0
+              ? 'No music found yet. Open the File Manager and add your Music folder (or SD card folder). PLAYORA scans it automatically.'
+              : 'Folders are connected but no music is in the library yet. Press Rescan in the File Manager.'}
         </div>
       )}
 

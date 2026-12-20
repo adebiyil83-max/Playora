@@ -11,13 +11,15 @@ export default function DeviceScanner() {
       await loadStoredRoots()
       pruneStaleDeviceItems()
       if (stopped) return
-      if (useStore.getState().deviceRoots.some((r) => !r.needsPermission)) await rescanAll(false)
+      // The native device media library is handled by MediaAutoScanner (saved library + change events).
+      if (useStore.getState().deviceRoots.some((r) => r.kind !== 'native' && r.id !== 'native-media' && !r.needsPermission)) await rescanAll(false)
     }
     void boot()
 
+    const hasFolderRoots = () => useStore.getState().deviceRoots.some((r) => r.kind !== 'native' && r.id !== 'native-media')
     const onForeground = () => {
       if (document.visibilityState !== 'visible') return
-      if (!useStore.getState().deviceRoots.length) return
+      if (!hasFolderRoots()) return
       void rescanAll(false)
     }
     document.addEventListener('visibilitychange', onForeground)
@@ -25,7 +27,7 @@ export default function DeviceScanner() {
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'visible') return
       const s = useStore.getState()
-      if (!s.settings.autoScan || !s.deviceRoots.length) return
+      if (!s.settings.autoScan || !hasFolderRoots()) return
       void rescanAll(false)
     }, 25000)
     return () => {

@@ -3,9 +3,16 @@ package com.playora.app;
 import android.app.Activity;
 import android.content.ContentResolver;
 import android.content.ContentUris;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.database.ContentObserver;
+import android.media.AudioManager;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.WindowManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.net.Uri;
@@ -35,6 +42,8 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
+
+import java.lang.ref.WeakReference;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -74,6 +83,33 @@ public class MainActivity extends AppCompatActivity {
     private WebView webView;
     private ValueCallback<Uri[]> fileCallback;
 
+    // The playback service sends notification / headset commands back to the WebView player.
+    private static WeakReference<MainActivity> current = null;
+
+    static void dispatchMediaAction(final String action) {
+        try {
+            MainActivity a = current != null ? current.get() : null;
+            if (a != null) {
+                a.evalJs("window.__playoraMediaAction && window.__playoraMediaAction(" + JSONObject.quote(action) + ")");
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "dispatchMediaAction failed", t);
+        }
+    }
+
+    // Android media library change notifications (new or deleted music / videos).
+    private ContentObserver mediaObserver;
+    private final Handler mediaHandler = new Handler(Looper.getMainLooper());
+    private boolean mediaChangePending = false;
+    private final Runnable mediaChangedRunnable = new Runnable() {
+        @Override
+        public void run() {
+            mediaChangePending = false;
+            Log.i(TAG, "media store changed");
+            evalJs("window.__playoraMediaChanged && window.__playoraMediaChanged()");
+        }
+    };
+
     // Background pool: MediaStore scans and thumbnails must never run on the UI or JS thread.
     private final AtomicInteger bgIds = new AtomicInteger(0);
     private final ExecutorService bgPool = Executors.newFixedThreadPool(2, r -> {
@@ -110,6 +146,11 @@ public class MainActivity extends AppCompatActivity {
     private final Object permLock = new Object();
     private final List<String> pendingPermKinds = new ArrayList<>();
     private boolean permRequestInFlight = false;
+
+    private final ActivityResultLauncher<String> notificationPermissionLauncher =
+            registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
+                Log.i(TAG, "notification permission granted=" + granted);
+            });
 
     private final ActivityResultLauncher<String[]> permissionLauncher =
             registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), result -> {
@@ -180,10 +221,12 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Log.i(TAG, "onCreate sdk=" + Build.VERSION.SDK_INT + " release=" + Build.VERSION.RELEASE);
+        current = new WeakReference<>(this);
         setContentView(R.layout.activity_main);
         webView = findViewById(R.id.webview);
 
         ensureMediaServer();
+        startMediaObserver();
 
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
@@ -346,6 +389,63 @@ public class MainActivity extends AppCompatActivity {
             p.put("missing", miss);
         } catch (Exception e) { }
         return p;
+    }
+
+    private void startMediaObserver() {
+        try {
+            if (mediaObserver != null) return;
+            mediaObserver = new ContentObserver(mediaHandler) {
+                @Override
+                public void onChange(boolean selfChange) {
+                    onMediaStoreChange();
+                }
+
+                @Override
+                public void onChange(boolean selfChange, Uri uri) {
+                    onMediaStoreChange();
+                }
+            };
+            ContentResolver cr = getContentResolver();
+            cr.registerContentObserver(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, mediaObserver);
+            cr.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, mediaObserver);
+            cr.registerContentObserver(MediaStore.Files.getContentUri("external"), true, mediaObserver);
+            Log.i(TAG, "media observer registered");
+        } catch (Throwable t) {
+            Log.e(TAG, "media observer failed", t);
+        }
+    }
+
+    private void onMediaStoreChange() {
+        if (mediaChangePending) return;
+        mediaChangePending = true;
+        mediaHandler.removeCallbacks(mediaChangedRunnable);
+        mediaHandler.postDelayed(mediaChangedRunnable, 2000);
+    }
+
+    private void stopMediaObserver() {
+        try {
+            if (mediaObserver != null) {
+                getContentResolver().unregisterContentObserver(mediaObserver);
+                mediaObserver = null;
+            }
+        } catch (Throwable t) { }
+        mediaChangePending = false;
+        mediaHandler.removeCallbacks(mediaChangedRunnable);
+    }
+
+    private void sendPlaybackIntent(String action, String title, boolean playing, boolean hasPrev, boolean hasNext) {
+        try {
+            Intent i = new Intent(this, PlaybackService.class);
+            i.setAction(action);
+            i.putExtra(PlaybackService.EXTRA_TITLE, title == null || title.isEmpty() ? "PLAYORA" : title);
+            i.putExtra(PlaybackService.EXTRA_PLAYING, playing);
+            i.putExtra(PlaybackService.EXTRA_HAS_PREV, hasPrev);
+            i.putExtra(PlaybackService.EXTRA_HAS_NEXT, hasNext);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
+            else startService(i);
+        } catch (Throwable t) {
+            Log.e(TAG, "playback service start failed", t);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1082,6 +1182,133 @@ public class MainActivity extends AppCompatActivity {
             String url = mediaUrl(uri);
             return url != null ? url : uri;
         }
+
+        /** System music volume, 0..1. */
+        @JavascriptInterface
+        public float getVolume() {
+            try {
+                AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                if (am == null) return 1f;
+                int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                if (max <= 0) return 1f;
+                return (float) am.getStreamVolume(AudioManager.STREAM_MUSIC) / (float) max;
+            } catch (Throwable t) {
+                return 1f;
+            }
+        }
+
+        /** System music volume, 0..1. */
+        @JavascriptInterface
+        public void setVolume(final float value) {
+            try {
+                final float c = Math.max(0f, Math.min(1f, value));
+                final AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                if (am == null) return;
+                final int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                final int index = Math.round(c * max);
+                runOnUiThread(() -> {
+                    try { am.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0); }
+                    catch (Throwable t) { Log.w(TAG, "setVolume failed", t); }
+                });
+            } catch (Throwable t) {
+                Log.w(TAG, "setVolume failed", t);
+            }
+        }
+
+        /** Screen brightness 0..1, or -1 to return to the system brightness. */
+        @JavascriptInterface
+        public void setScreenBrightness(final float value) {
+            runOnUiThread(() -> {
+                try {
+                    WindowManager.LayoutParams lp = getWindow().getAttributes();
+                    lp.screenBrightness = value < 0
+                            ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                            : Math.max(0.01f, Math.min(1f, value));
+                    getWindow().setAttributes(lp);
+                } catch (Throwable t) {
+                    Log.w(TAG, "setScreenBrightness failed", t);
+                }
+            });
+        }
+
+        /** 'auto' follows the phone rotation (user setting), 'landscape' and 'portrait' lock, 'default' resets. */
+        @JavascriptInterface
+        public void setOrientation(final String mode) {
+            runOnUiThread(() -> {
+                try {
+                    int o;
+                    if ("landscape".equals(mode)) o = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+                    else if ("portrait".equals(mode)) o = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+                    else if ("auto".equals(mode)) o = ActivityInfo.SCREEN_ORIENTATION_USER;
+                    else o = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+                    setRequestedOrientation(o);
+                    Log.i(TAG, "orientation mode=" + mode);
+                } catch (Throwable t) {
+                    Log.w(TAG, "setOrientation failed", t);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void requestNotificationPermission() {
+            try {
+                if (Build.VERSION.SDK_INT >= 33 && !granted("android.permission.POST_NOTIFICATIONS")) {
+                    runOnUiThread(() -> {
+                        try { notificationPermissionLauncher.launch("android.permission.POST_NOTIFICATIONS"); }
+                        catch (Throwable t) { Log.w(TAG, "notification permission request failed", t); }
+                    });
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "notification permission request failed", t);
+            }
+        }
+
+        @JavascriptInterface
+        public void startMediaSession(final String title, final boolean playing, final boolean hasPrev, final boolean hasNext) {
+            sendPlaybackIntent(PlaybackService.ACTION_UPDATE, title, playing, hasPrev, hasNext);
+        }
+
+        @JavascriptInterface
+        public void updateMediaSession(final String title, final boolean playing, final boolean hasPrev, final boolean hasNext) {
+            sendPlaybackIntent(PlaybackService.ACTION_UPDATE, title, playing, hasPrev, hasNext);
+        }
+
+        @JavascriptInterface
+        public void stopMediaSession() {
+            try {
+                stopService(new Intent(this, PlaybackService.class));
+            } catch (Throwable t) {
+                Log.w(TAG, "stopMediaSession failed", t);
+            }
+        }
+
+        /** Saves a PNG screenshot to Pictures/PLAYORA. Returns a message or null. */
+        @JavascriptInterface
+        public String saveScreenshot(String dataUrl, String name) {
+            try {
+                if (dataUrl == null || dataUrl.isEmpty()) return null;
+                int comma = dataUrl.indexOf(',');
+                String b64 = comma >= 0 ? dataUrl.substring(comma + 1) : dataUrl;
+                byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
+                String safe = (name == null || name.isEmpty()) ? "playora-frame.png" : name.replaceAll("[^A-Za-z0-9._-]", "_");
+                if (!safe.toLowerCase(Locale.US).endsWith(".png")) safe = safe + ".png";
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.Images.Media.DISPLAY_NAME, safe);
+                cv.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+                if (Build.VERSION.SDK_INT >= 29) cv.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/PLAYORA");
+                Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+                if (uri == null) return null;
+                OutputStream os = getContentResolver().openOutputStream(uri);
+                if (os == null) return null;
+                os.write(bytes);
+                os.close();
+                Log.i(TAG, "screenshot saved " + safe);
+                return "Saved to Pictures/PLAYORA/" + safe;
+            } catch (Throwable t) {
+                Log.e(TAG, "saveScreenshot failed", t);
+                return null;
+            }
+        }
     }
 
     private String thumbnailDataUrl(String uriStr) {
@@ -1139,6 +1366,8 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         Log.i(TAG, "onDestroy");
+        stopMediaObserver();
+        if (current != null && current.get() == this) current = null;
         try { if (mediaSocket != null) mediaSocket.close(); } catch (Exception e) { }
         try { bgPool.shutdownNow(); } catch (Exception e) { }
         if (webView != null) {

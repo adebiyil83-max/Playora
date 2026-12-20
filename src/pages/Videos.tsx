@@ -4,7 +4,7 @@ import { useStore } from '../store'
 import { formatTime } from '../utils/format'
 import { addSessionRoot } from '../utils/device'
 import {
-  nativeMediaSupported, importNativeMedia, getNativeScanState, subscribeNativeScan, nativeOpenSettings,
+  nativeMediaSupported, getNativeScanState, subscribeNativeScan, nativeOpenSettings,
 } from '../utils/nativeMedia'
 import { buildSeries, episodeLabel, isMovie, nextEpisode, seriesInfoOf } from '../utils/videoOrg'
 import type { VideoItem } from '../types'
@@ -57,14 +57,8 @@ export default function Videos() {
   const [statusF, setStatusF] = useState<'all' | 'unwatched' | 'watched' | 'progress'>('all')
   const [sort, setSort] = useState<'name' | 'date' | 'duration' | 'size'>('name')
   const [toAdd, setToAdd] = useState('')
-  const [scanning, setScanning] = useState(false)
   const scanState = useSyncExternalStore(subscribeNativeScan, getNativeScanState, getNativeScanState)
-  const scanningProgress = scanning || scanState.phase === 'requesting' || scanState.phase === 'scanning' || scanState.phase === 'enriching'
-  const rescan = async () => {
-    if (scanning) return
-    setScanning(true)
-    try { await importNativeMedia('video', { userInitiated: true }) } catch { /* scan state shows the reason */ } finally { setScanning(false) }
-  }
+  const scanningProgress = scanState.phase === 'requesting' || scanState.phase === 'scanning' || scanState.phase === 'enriching'
 
   const inWatchlist = (id: string) => watchlist.some(w => w.videoId === id)
 
@@ -141,11 +135,6 @@ export default function Videos() {
         <button className="btn btn-primary" onClick={() => fileRef.current?.click()}>
           <Upload size={16} /> Add videos
         </button>
-        {nativeMediaSupported() && (
-          <button className="btn btn-ghost" disabled={scanning} onClick={rescan} title="Scan the device media library again">
-            <RefreshCw size={16} /> {scanning ? 'Scanning…' : 'Rescan device'}
-          </button>
-        )}
         <input ref={fileRef} type="file" multiple accept="video/*,.srt,.vtt" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => { pickFiles(e.target.files); e.target.value = '' }} />
       </div>
 
@@ -224,7 +213,7 @@ export default function Videos() {
       {videos.length === 0 && (
         <div className="card" style={{ padding: 12, marginBottom: 12, fontSize: 13, color: 'var(--fg-muted)' }}>
           {nativeMediaSupported()
-            ? 'No videos in the library yet. PLAYORA scans the phone automatically when it opens. Press "Rescan device" to scan again. If your videos are on an SD card, make sure Android Photos and videos permission is allowed.'
+            ? 'No videos in the library yet. PLAYORA scans the phone once after install and keeps the library updated automatically. If your videos are on an SD card, make sure Android Photos and videos permission is allowed. To scan again, open Settings → Device storage & files → Refresh media library.'
             : roots.length === 0
               ? 'No videos found yet. Open the File Manager and add your Movies or DCIM folder (or an SD card folder). PLAYORA scans it automatically.'
               : 'Folders are connected but no videos are in the library yet. Press Rescan in the File Manager.'}

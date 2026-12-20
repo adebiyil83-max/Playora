@@ -3,10 +3,17 @@ import { useParams, useNavigate } from 'react-router-dom'
 import { useStore } from '../store'
 import { formatTime, parseSrt } from '../utils/format'
 import { nextEpisode, previousEpisode, seriesInfoOf, episodeLabel } from '../utils/videoOrg'
-import { isRemotePlaybackSupported } from '../utils/network'
-import { hasNative, nativeCast } from '../utils/native'
 import {
-  X, Play, Pause, Maximize, Minimize, Lock, Settings as Gear, RotateCcw,
+  hasNative, nativeCast, nativeGetVolume, nativeSetVolume, nativeSetScreenBrightness, nativeSetOrientation,
+  nativeStartMediaSession, nativeUpdateMediaSession, nativeStopMediaSession,
+  nativeRequestNotificationPermission, nativeSaveScreenshot,
+} from '../utils/native'
+import {
+  ensureMediaActionHandler, setPlayerActionHandler, backgroundAudioActive, backgroundAudioExists,
+  takeBackgroundAudio, startBackgroundAudio, stopBackgroundAudio,
+} from '../components/backgroundAudio'
+import {
+  X, Play, Pause, Maximize, Minimize, Lock, RotateCcw, ArrowLeft, ChevronLeft, ChevronRight, Sun, MoreVertical,
   AudioLines, CheckCircle2, Circle, BookmarkPlus, Bookmark, SkipForward, SkipBack, Cast, ListVideo, Camera,
   PictureInPicture2, Layers, Moon, Repeat, SlidersHorizontal, FlipHorizontal, Smartphone,
   VolumeX, Volume2, Headphones, Gauge, FastForward, Monitor, AlignLeft, Info, ZoomIn, Subtitles as SubIcon,
@@ -82,6 +89,11 @@ export default function VideoPlayerPage() {
   const [dragging, setDragging] = useState(false)
   const [dragTime, setDragTime] = useState<number | null>(null)
   const [dragStart, setDragStart] = useState<number | null>(null)
+  const [expandedTools, setExpandedTools] = useState(false)
+  const [brightness, setBrightness] = useState(1)
+  const [gestureHud, setGestureHud] = useState<{ kind: 'bright' | 'vol'; value: number } | null>(null)
+  const [swipeSeek, setSwipeSeek] = useState<{ delta: number; target: number; from: number } | null>(null)
+  const [orientationLock, setOrientationLock] = useState<'auto' | 'landscape' | 'portrait'>('auto')
 
   const vc = settings.videoColour
   const sp = settings.subtitlePrefs
@@ -112,17 +124,29 @@ export default function VideoPlayerPage() {
   const dragClearTimer = useRef<number | null>(null)
   const resumeTimer = useRef<number | null>(null)
   const feedbackTimer = useRef<number | null>(null)
+  const playingRef = useRef(false)
+  const brightnessRef = useRef(1)
+  const volRef = useRef(1)
+  const bgPlayRef = useRef(false)
+  const handedOverRef = useRef(false)
+  const bgResumeRef = useRef<number | null>(null)
+  const gestureHudTimer = useRef<number | null>(null)
+  const swipeSeekRef = useRef<{ delta: number; target: number; from: number } | null>(null)
+  const gestureRef = useRef<{ x: number; y: number; startTime: number; mode: 'none' | 'seek' | 'bright' | 'vol'; startVol: number; startBright: number } | null>(null)
 
   durationRef.current = duration
   showControlsRef.current = showControls
   lockedRef.current = locked
   panelRef.current = panel
+  playingRef.current = playing
+  volRef.current = vol
+  bgPlayRef.current = bgPlay
+  brightnessRef.current = brightness
 
   const bookmarks = useMemo(() => allBookmarks.filter(b => b.videoId === id).sort((a, b) => a.time - b.time), [allBookmarks, id])
   const series = useMemo(() => (video ? seriesInfoOf(video) : null), [video?.id, video?.name])
   const prevEp = useMemo(() => (video ? previousEpisode(videos, video) : null), [video?.id, videos])
   const nextEp = useMemo(() => (video ? nextEpisode(videos, video) : null), [video?.id, videos])
-  const castSupported = isRemotePlaybackSupported() || hasNative('cast')
 
   // subtitle options: auto-detected sibling subtitles + any manually chosen one
   const subtitleOptions: { name: string; url: string }[] = (() => {
@@ -147,7 +171,8 @@ export default function VideoPlayerPage() {
     return () => { alive = false }
   }, [activeSub])
 
-  // ---- controls auto-hide (3 seconds of inactivity) ----
+  // ---- controls auto-hide: 4 seconds of inactivity while playing ----
+  const HIDE_AFTER_MS = 4000
   const clearHide = () => {
     if (hideTimer.current !== null) { window.clearTimeout(hideTimer.current); hideTimer.current = null }
   }
@@ -156,10 +181,12 @@ export default function VideoPlayerPage() {
     hideTimer.current = window.setTimeout(() => {
       hideTimer.current = null
       if (draggingRef.current) { scheduleHide(); return }
-      panelRef.current = null
-      setPanel(null)
+      // An open settings panel keeps the controls visible until the interaction is finished.
+      if (panelRef.current) return
+      // While paused the controls stay visible.
+      if (!playingRef.current) return
       setShowControls(false)
-    }, 3000)
+    }, HIDE_AFTER_MS)
   }
   /** Any interaction with the toolbar, panel or timeline keeps the controls visible. */
   const bump = () => {
@@ -176,10 +203,8 @@ export default function VideoPlayerPage() {
     bump()
   }
   const toggleControls = () => {
-    if (showControlsRef.current) {
+    if (showControlsRef.current && playingRef.current) {
       clearHide()
-      setPanel(null)
-      panelRef.current = null
       setShowControls(false)
     } else {
       setShowControls(true)
@@ -222,6 +247,14 @@ export default function VideoPlayerPage() {
     if (!video) return
     const v = vref.current
     if (!v) return
+    // Returning to the player while Background Play is on: take over the detached audio.
+    if (backgroundAudioActive(video.id)) {
+      const taken = takeBackgroundAudio(video.id)
+      if (taken) bgResumeRef.current = taken.position
+    } else if (backgroundAudioExists()) {
+      stopBackgroundAudio(true)
+    }
+    handedOverRef.current = false
     v.src = video.url
     v.playbackRate = speedRef.current
     setMediaError('')
@@ -251,14 +284,16 @@ export default function VideoPlayerPage() {
         setAudioTracks(list)
         setActiveAudio(enabled)
       }
-      // Resume automatically from the last watched position.
-      if (video.position > 3 && (!d || video.position < d - 2)) {
-        v.currentTime = video.position
-        setResumePrompt(video.position)
+      // Resume automatically from the last watched position (or from Background Play).
+      const startAt = bgResumeRef.current !== null ? bgResumeRef.current : (video.position || 0)
+      bgResumeRef.current = null
+      if (startAt > 3 && (!d || startAt < d - 2)) {
+        v.currentTime = startAt
+        setResumePrompt(startAt)
         if (resumeTimer.current !== null) window.clearTimeout(resumeTimer.current)
         resumeTimer.current = window.setTimeout(() => setResumePrompt(null), 6000)
       }
-      v.play().then(() => setPlaying(true)).catch(() => {})
+      v.play().then(() => { setPlaying(true); scheduleHide() }).catch(() => {})
     }
     const onTime = () => {
       const t = v.currentTime
@@ -297,7 +332,22 @@ export default function VideoPlayerPage() {
       v.removeEventListener('timeupdate', onTime)
       v.removeEventListener('ended', onEnd)
       v.removeEventListener('error', onErr)
-      if (v.currentTime > 0) updateVideo(videoId, { position: v.currentTime, lastWatchedAt: Date.now() })
+      const pos = v.currentTime > 0 ? v.currentTime : 0
+      if (pos > 0) updateVideo(videoId, { position: pos, lastWatchedAt: Date.now() })
+      // Background Play: hand the sound over to a detached audio element when leaving the player.
+      if (bgPlayRef.current && v && !v.paused && !handedOverRef.current && video) {
+        handedOverRef.current = true
+        const list = useStore.getState().videos
+        const idx = list.findIndex(x => x.id === video.id)
+        const prevT = previousEpisode(list, video) || (idx > 0 ? list[idx - 1] : null)
+        const nextT = nextEpisode(list, video) || (idx >= 0 && idx < list.length - 1 ? list[idx + 1] : null)
+        startBackgroundAudio({
+          videoId: video.id, title: video.name, url: video.url, position: pos, playing: true, speed: speedRef.current,
+          nextId: nextT && nextT.id !== video.id ? nextT.id : null,
+          prevId: prevT && prevT.id !== video.id ? prevT.id : null,
+          onNav: (nid) => navigate('/video/' + nid, { replace: true }),
+        })
+      }
       try { v.pause(); v.removeAttribute('src'); v.load() } catch { /* ignore */ }
     }
   }, [video?.id])
@@ -323,18 +373,75 @@ export default function VideoPlayerPage() {
     return () => v.removeEventListener('timeupdate', onT)
   }, [abA, abB])
 
-  // apply volume/bass to video audio graph
+  // apply volume/bass. On Android the right-side swipe controls the real system music volume.
   useEffect(() => {
-    if (audioGainRef.current) audioGainRef.current.gain.value = vol
+    const nativeVol = hasNative('setVolume')
+    if (nativeVol) { try { nativeSetVolume(vol) } catch { /* ignore */ } }
+    if (audioGainRef.current) audioGainRef.current.gain.value = nativeVol ? 1 : vol
     if (audioBassRef.current) audioBassRef.current.gain.value = bassBoost * 2
-    if (vref.current) vref.current.volume = vol
+    if (vref.current) vref.current.volume = nativeVol ? 1 : vol
   }, [vol, bassBoost])
 
-  // background play: keep playing when tab hidden if enabled
+  // Read the starting system volume, let the player follow phone rotation, and restore on exit.
+  useEffect(() => {
+    let alive = true
+    if (hasNative('getVolume')) {
+      nativeGetVolume().then((v) => {
+        if (alive && typeof v === 'number' && isFinite(v)) {
+          const nv = Math.max(0, Math.min(1, v))
+          volRef.current = nv
+          setVol(nv)
+        }
+      }).catch(() => { /* ignore */ })
+    }
+    if (hasNative('setOrientation')) { try { nativeSetOrientation('auto') } catch { /* ignore */ } }
+    return () => {
+      alive = false
+      if (hasNative('setScreenBrightness')) { try { nativeSetScreenBrightness(-1) } catch { /* ignore */ } }
+      if (hasNative('setOrientation')) { try { nativeSetOrientation('default') } catch { /* ignore */ } }
+    }
+  }, [])
+
+  useEffect(() => () => {
+    if (gestureHudTimer.current !== null) window.clearTimeout(gestureHudTimer.current)
+  }, [])
+
+  // Background Play: Android media session and action routing (notification, headset, Bluetooth).
+  useEffect(() => {
+    if (!bgPlay || !video) return
+    ensureMediaActionHandler()
+    return () => {
+      setPlayerActionHandler(null)
+      if (!handedOverRef.current && hasNative('stopMediaSession')) { try { nativeStopMediaSession() } catch { /* ignore */ } }
+    }
+  }, [bgPlay, video?.id])
+
+  useEffect(() => {
+    if (!bgPlay || !video) return
+    const list = useStore.getState().videos
+    const idx = list.findIndex(x => x.id === video.id)
+    const prevT = prevEp || (idx > 0 ? list[idx - 1] : null)
+    const nextT = nextEp || (idx >= 0 && idx < list.length - 1 ? list[idx + 1] : null)
+    const hasPrev = !!prevT && prevT.id !== video.id
+    const hasNext = !!nextT && nextT.id !== video.id
+    setPlayerActionHandler((act: string) => {
+      const v = vref.current
+      if (act === 'play') { v?.play().then(() => { setPlaying(true); scheduleHide() }).catch(() => {}); setResumePrompt(null) }
+      else if (act === 'pause') { v?.pause(); setPlaying(false); setShowControls(true) }
+      else if (act === 'next' && hasNext && nextT) goToVideo(nextT.id)
+      else if (act === 'prev' && hasPrev && prevT) goToVideo(prevT.id)
+    })
+    if (hasNative('updateMediaSession')) {
+      try { nativeUpdateMediaSession(video.name, playing, hasPrev, hasNext) } catch { /* ignore */ }
+    }
+    return () => { setPlayerActionHandler(null) }
+  }, [bgPlay, playing, video?.id, prevEp?.id, nextEp?.id])
+
+  // Returning from the background: continue playback if the user did not pause it.
   useEffect(() => {
     if (!bgPlay) return
     const onVis = () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && playingRef.current) {
         vref.current?.play().catch(() => {})
       }
     }
@@ -355,7 +462,16 @@ export default function VideoPlayerPage() {
   const togglePlay = () => {
     const v = vref.current
     if (!v) return
-    if (v.paused) { v.play().then(() => setPlaying(true)).catch(() => {}); setResumePrompt(null) } else { v.pause(); setPlaying(false) }
+    if (v.paused) {
+      v.play().then(() => { setPlaying(true); scheduleHide() }).catch(() => {})
+      setResumePrompt(null)
+    } else {
+      v.pause()
+      setPlaying(false)
+      // Paused: keep the title, timeline and all controls visible.
+      clearHide()
+      setShowControls(true)
+    }
   }
 
   const resume = (from: number) => {
@@ -386,9 +502,9 @@ export default function VideoPlayerPage() {
     } catch { setCaptureMsg('Picture-in-picture is not available in this browser for this video.') }
   }
 
-  const captureFrame = () => {
+  const captureFrame = async () => {
     const v = vref.current
-    if (!v || !v.videoWidth) { setCaptureMsg('Start the video for a moment, then capture the frame again.'); return }
+    if (!v || !v.videoWidth) { setCaptureMsg('Start the video for a moment, then capture the frame again.'); bump(); return }
     try {
       const c = document.createElement('canvas')
       c.width = v.videoWidth; c.height = v.videoHeight
@@ -396,12 +512,21 @@ export default function VideoPlayerPage() {
       if (!ctx) return
       ctx.filter = `brightness(${vc.brightness}) contrast(${vc.contrast}) saturate(${vc.saturation}) hue-rotate(${vc.hue}deg)`
       ctx.drawImage(v, 0, 0, c.width, c.height)
+      const dataUrl = c.toDataURL('image/png')
+      const fileName = (video.name.replace(/[\\/:*?"<>|]/g, '_') || 'video') + '-' + Math.floor(position) + 's.png'
+      if (hasNative('saveScreenshot')) {
+        try {
+          const saved = await nativeSaveScreenshot(dataUrl, fileName)
+          if (saved) { setCaptureMsg(typeof saved === 'string' ? saved : 'Screenshot saved.'); bump(); return }
+        } catch { /* fall back to the browser download below */ }
+      }
       const a = document.createElement('a')
-      a.href = c.toDataURL('image/png')
-      a.download = (video.name.replace(/[\\/:*?"<>|]/g, '_') || 'video') + '-' + Math.floor(position) + 's.png'
+      a.href = dataUrl
+      a.download = fileName
       a.click()
       setCaptureMsg('Frame saved as a PNG image.')
-    } catch { setCaptureMsg('This browser blocked the frame capture.') }
+      bump()
+    } catch { setCaptureMsg('This browser blocked the frame capture.'); bump() }
   }
 
   const floatPlayer = () => {
@@ -477,15 +602,56 @@ export default function VideoPlayerPage() {
     } catch { /* ignore */ }
   }
 
-  const toggleOrientation = async () => {
-    const el = wrapRef.current
-    try {
-      if (!document.fullscreenElement) await el?.requestFullscreen?.()
+  const cycleOrientation = async () => {
+    const order: ('auto' | 'landscape' | 'portrait')[] = ['auto', 'landscape', 'portrait']
+    const next = order[(order.indexOf(orientationLock) + 1) % order.length]
+    setOrientationLock(next)
+    if (hasNative('setOrientation')) {
+      try { nativeSetOrientation(next) } catch { /* ignore */ }
+      setCaptureMsg(next === 'auto' ? 'Orientation: follows phone rotation' : next === 'landscape' ? 'Orientation locked: landscape' : 'Orientation locked: portrait')
+    } else {
+      const el = wrapRef.current
       const so: any = (screen as any).orientation
-      if (so && typeof so.lock === 'function') await so.lock('landscape').catch(() => {})
-      setFullscreen(true)
-    } catch { /* ignore */ }
+      try {
+        if (next === 'landscape' && so && typeof so.lock === 'function') {
+          if (!document.fullscreenElement) await el?.requestFullscreen?.().catch(() => {})
+          await so.lock('landscape')
+        } else if (next === 'portrait' && so && typeof so.lock === 'function') {
+          await so.lock('portrait')
+        } else if (so && typeof so.unlock === 'function') {
+          so.unlock()
+        }
+      } catch { /* the browser only allows orientation lock in fullscreen */ }
+      setCaptureMsg(next === 'auto' ? 'Orientation: follows device rotation' : 'Orientation: ' + next)
+    }
+    bump()
   }
+
+  const toggleBgPlay = () => {
+    const next = !bgPlay
+    setBgPlay(next)
+    const list = useStore.getState().videos
+    const idx = list.findIndex(x => x.id === video.id)
+    const prevT = prevEp || (idx > 0 ? list[idx - 1] : null)
+    const nextT = nextEp || (idx >= 0 && idx < list.length - 1 ? list[idx + 1] : null)
+    const hasPrev = !!prevT && prevT.id !== video.id
+    const hasNext = !!nextT && nextT.id !== video.id
+    if (next) {
+      if (hasNative('requestNotificationPermission')) { try { nativeRequestNotificationPermission() } catch { /* ignore */ } }
+      if (hasNative('startMediaSession')) { try { nativeStartMediaSession(video.name, playingRef.current, hasPrev, hasNext) } catch { /* ignore */ } }
+      setCaptureMsg('Background Play on. Audio continues when you leave the player or turn the screen off.')
+    } else {
+      stopBackgroundAudio(true)
+      if (hasNative('stopMediaSession')) { try { nativeStopMediaSession() } catch { /* ignore */ } }
+      setCaptureMsg('Background Play off.')
+    }
+    bump()
+  }
+
+  const prevTarget = prevEp || videos[Math.max(0, videos.findIndex(v => v.id === video.id) - 1)] || null
+  const nextTarget = nextEp || videos[Math.min(videos.length - 1, videos.findIndex(v => v.id === video.id) + 1)] || null
+  const goPrev = () => { if (prevTarget && prevTarget.id !== video.id) goToVideo(prevTarget.id) }
+  const goNext = () => { if (nextTarget && nextTarget.id !== video.id) goToVideo(nextTarget.id) }
 
   const cycleAB = () => {
     if (abA === null) setAbA(position)
@@ -527,7 +693,18 @@ export default function VideoPlayerPage() {
 
   const close = () => {
     const v = vref.current
-    if (v && v.currentTime > 0) updateVideo(video.id, { position: v.currentTime, lastWatchedAt: Date.now() })
+    const pos = v ? v.currentTime : position
+    if (v && pos > 0) updateVideo(video.id, { position: pos, lastWatchedAt: Date.now() })
+    // Background Play: keep the sound going after leaving the video screen.
+    if (bgPlay && v && !v.paused) {
+      handedOverRef.current = true
+      startBackgroundAudio({
+        videoId: video.id, title: video.name, url: video.url, position: pos, playing: true, speed: speedRef.current,
+        nextId: nextTarget && nextTarget.id !== video.id ? nextTarget.id : null,
+        prevId: prevTarget && prevTarget.id !== video.id ? prevTarget.id : null,
+        onNav: (nid) => navigate('/video/' + nid, { replace: true }),
+      })
+    }
     navigate('/videos')
   }
 
@@ -598,7 +775,8 @@ export default function VideoPlayerPage() {
   }
 
   const processTap = (region: Side) => {
-    if (lockedRef.current) { toggleControls(); return }
+    // Locked: a tap only reveals the unlock button, so touches cannot interrupt playback.
+    if (lockedRef.current) { setShowControls(true); scheduleHide(); return }
     const now = Date.now()
     const prev = lastTapRef.current
     if (prev && now - prev.time < 320 && prev.region === region) {
@@ -634,51 +812,125 @@ export default function VideoPlayerPage() {
     }
   }
 
+  const showGestureHud = (kind: 'bright' | 'vol', value: number) => {
+    setGestureHud({ kind, value: Math.round(Math.max(0, Math.min(1, value)) * 100) })
+    if (gestureHudTimer.current !== null) window.clearTimeout(gestureHudTimer.current)
+    gestureHudTimer.current = window.setTimeout(() => setGestureHud(null), 900)
+  }
+
   const onTouchStart = (e: React.TouchEvent) => {
     const target = e.target as HTMLElement
     if (target.closest?.('[data-player-ui]')) return
+    const t = e.touches[0]
     if (lockedRef.current) {
-      touchStart.current = { x: e.touches[0].clientX, y: e.touches[0].clientY }
+      touchStart.current = { x: t.clientX, y: t.clientY }
+      gestureRef.current = null
       return
     }
-    const t = e.touches[0]
     touchStart.current = { x: t.clientX, y: t.clientY }
     pressRegionRef.current = regionOf(t.clientX)
     isHoldingRef.current = false
+    gestureRef.current = {
+      x: t.clientX, y: t.clientY,
+      startTime: vref.current?.currentTime || 0,
+      mode: 'none',
+      startVol: volRef.current,
+      startBright: brightnessRef.current,
+    }
     startHold()
   }
+
   const onTouchMove = (e: React.TouchEvent) => {
-    if (!touchStart.current || lockedRef.current) return
+    const g = gestureRef.current
+    if (!touchStart.current || lockedRef.current || !g) return
     const t = e.touches[0]
-    const dx = t.clientX - touchStart.current.x
-    const dy = t.clientY - touchStart.current.y
-    if (Math.abs(dx) > 12 || Math.abs(dy) > 12) cancelHold()
+    const dx = t.clientX - g.x
+    const dy = t.clientY - g.y
+    const rect = wrapRef.current?.getBoundingClientRect()
+    const width = Math.max(1, rect ? rect.width : window.innerWidth)
+    if (g.mode === 'none') {
+      if (Math.abs(dx) < 14 && Math.abs(dy) < 14) return
+      cancelHold()
+      if (Math.abs(dx) > Math.abs(dy)) {
+        g.mode = 'seek'
+        clearHide()
+        setShowControls(true)
+      } else {
+        // Left side of the screen = brightness, right side = volume.
+        const relX = (g.x - (rect ? rect.left : 0)) / width
+        g.mode = relX < 0.5 ? 'bright' : 'vol'
+        clearHide()
+        setShowControls(true)
+      }
+    }
+    if (g.mode === 'seek') {
+      // Continuous seeking: the delta follows the finger second by second.
+      const dur = durationRef.current || (vref.current && isFinite(vref.current.duration) ? vref.current.duration : 0)
+      const span = Math.min(600, Math.max(60, dur * 0.25))
+      const target = Math.max(0, Math.min(dur || 1e9, g.startTime + (dx / width) * span))
+      const delta = Math.round(target - g.startTime)
+      const next = { delta, target, from: g.startTime }
+      swipeSeekRef.current = next
+      setSwipeSeek(next)
+      return
+    }
+    const height = Math.max(1, rect ? rect.height : window.innerHeight)
+    if (g.mode === 'bright') {
+      const next = Math.max(0.05, Math.min(1, g.startBright - dy / (height * 0.7)))
+      brightnessRef.current = next
+      setBrightness(next)
+      if (hasNative('setScreenBrightness')) { try { nativeSetScreenBrightness(next) } catch { /* ignore */ } }
+      showGestureHud('bright', next)
+      return
+    }
+    if (g.mode === 'vol') {
+      const next = Math.max(0, Math.min(1, g.startVol - dy / (height * 0.7)))
+      volRef.current = next
+      setVol(next)
+      showGestureHud('vol', next)
+      return
+    }
   }
+
   const onTouchEnd = (e: React.TouchEvent) => {
     lastTouchEndRef.current = Date.now()
     const target = e.target as HTMLElement
     if (target.closest?.('[data-player-ui]')) return
     const wasHolding = isHoldingRef.current
     cancelHold()
+    const g = gestureRef.current
+    gestureRef.current = null
     if (!touchStart.current) return
     const t = e.changedTouches[0]
     const dx = t.clientX - touchStart.current.x
     const dy = t.clientY - touchStart.current.y
     const region = pressRegionRef.current
     touchStart.current = null
-    if (wasHolding) return
-    if (Math.abs(dx) > 12 || Math.abs(dy) > 12) {
-      if (!lockedRef.current && useStore.getState().settings.gestures?.swipeSeek && Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) {
-        if (dx > 0) seekWithFeedback(10, 'right')
-        else seekWithFeedback(-10, 'left')
+    if (g && g.mode === 'seek') {
+      const sw = swipeSeekRef.current
+      swipeSeekRef.current = null
+      setSwipeSeek(null)
+      if (sw && Math.abs(sw.delta) >= 1) {
+        seekTo(sw.target)
+        setSeekToast('Seeked to ' + formatTime(sw.target))
+        if (seekToastTimer.current !== null) window.clearTimeout(seekToastTimer.current)
+        seekToastTimer.current = window.setTimeout(() => setSeekToast(''), 1400)
       }
+      bump()
       return
     }
+    if (g && (g.mode === 'bright' || g.mode === 'vol')) return
+    if (wasHolding) return
+    if (Math.abs(dx) > 12 || Math.abs(dy) > 12) return
     processTap(region)
   }
+
   const onTouchCancel = () => {
     cancelHold()
     touchStart.current = null
+    gestureRef.current = null
+    swipeSeekRef.current = null
+    setSwipeSeek(null)
   }
 
   const onSurfaceClick = (e: React.MouseEvent) => {
@@ -762,7 +1014,7 @@ export default function VideoPlayerPage() {
         className="video-player-wrap vp-wrap"
         style={{
           flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative',
-          filter: `brightness(${nightMode ? Math.max(0.4, vc.brightness * 0.6) : vc.brightness}) contrast(${vc.contrast}) saturate(${vc.saturation}) hue-rotate(${vc.hue}deg)`,
+          filter: `brightness(${Math.max(0.05, (nightMode ? Math.max(0.4, vc.brightness * 0.6) : vc.brightness) * brightness)}) contrast(${vc.contrast}) saturate(${vc.saturation}) hue-rotate(${vc.hue}deg)`,
           background: cinema ? '#000' : undefined,
           touchAction: 'none', userSelect: 'none',
         }}
@@ -800,6 +1052,36 @@ export default function VideoPlayerPage() {
         )}
         {holdSpeed && <div className="vp-hold-badge" data-player-ui><FastForward size={16} /> 2x speed · release to restore</div>}
         {seekToast && <div className="vp-seek-toast" aria-live="polite">{seekToast}</div>}
+
+        {/* Continuous swipe-seek feedback: seconds moved and destination time */}
+        {swipeSeek && (
+          <div className="vp-swipe-feedback" data-player-ui aria-live="polite">
+            <div className="vp-swipe-delta">{swipeSeek.delta > 0 ? '+' : ''}{swipeSeek.delta}s</div>
+            <div className="vp-swipe-time">{formatTime(swipeSeek.target)}</div>
+            <div className="vp-swipe-from">from {formatTime(swipeSeek.from)}</div>
+          </div>
+        )}
+
+        {/* Brightness (left swipe) and volume (right swipe) indicator */}
+        {gestureHud && (
+          <div className="vp-gesture-hud" data-player-ui aria-live="polite">
+            {gestureHud.kind === 'bright' ? <Sun size={26} /> : (gestureHud.value === 0 ? <VolumeX size={26} /> : <Volume2 size={26} />)}
+            <span>{gestureHud.value}%</span>
+            <small>{gestureHud.kind === 'bright' ? 'Brightness' : 'Volume'}</small>
+          </div>
+        )}
+
+        {/* Side controls: video lock on the left, screenshot on the right */}
+        {!locked && showControls && (
+          <>
+            <button type="button" className="vp-side-btn vp-side-left" data-player-ui aria-label="Video Lock" title="Video Lock" onClick={(e) => { e.stopPropagation(); setLocked(true); bump() }}>
+              <Lock size={18} />
+            </button>
+            <button type="button" className="vp-side-btn vp-side-right" data-player-ui aria-label="Screenshot" title="Screenshot" onClick={(e) => { e.stopPropagation(); void captureFrame() }}>
+              <Camera size={18} />
+            </button>
+          </>
+        )}
 
         {mediaError && (
           <div style={{ position: 'absolute', color: 'white', background: 'rgba(0,0,0,.75)', padding: 12, borderRadius: 10, fontSize: 13, maxWidth: 340, textAlign: 'center', zIndex: 8 }} data-player-ui onClick={e => e.stopPropagation()}>
@@ -842,33 +1124,52 @@ export default function VideoPlayerPage() {
             {/* TOP: title + all video features as compact circular icons with labels */}
             <div className="vp-top" data-player-ui onPointerDown={bump} onTouchStart={bump} onClick={bump}>
               <div className="vp-topbar">
+                <button type="button" className="vp-icon-btn" onClick={(e) => { e.stopPropagation(); close() }} aria-label="Back" title="Back"><ArrowLeft size={20} /></button>
                 <span className="vp-title" title={video.name}>{video.name}</span>
                 <div className="vp-top-actions">
-                  <button type="button" className="btn-icon vp-close" onClick={(e) => { e.stopPropagation(); setShowSettings(s => !s) }} aria-label="More video settings" title="More settings"><Gear size={18} /></button>
-                  <button type="button" className="btn-icon vp-close" onClick={(e) => { e.stopPropagation(); close() }} aria-label="Close player" title="Close"><X size={20} /></button>
+                  {video.height && video.height >= 720 && (
+                    <span className="vp-hd-badge" title={(video.height >= 1080 ? 'Full HD ' : 'HD ') + video.width + '×' + video.height}>{video.height >= 1080 ? 'FHD' : 'HD'}</span>
+                  )}
+                  <button type="button" className="vp-icon-btn" onClick={(e) => { e.stopPropagation(); void startCast() }} aria-label="Cast" title="Cast"><Cast size={18} /></button>
+                  <button type="button" className={'vp-icon-btn' + (activeSub ? ' active' : '')} onClick={(e) => { e.stopPropagation(); openPanel('cc') }} aria-label="Subtitles (CC)" title="Subtitles (CC)"><SubIcon size={18} /></button>
+                  <button type="button" className="vp-icon-btn" onClick={(e) => { e.stopPropagation(); setShowSettings(true); bump() }} aria-label="Playlist and playback options" title="Playlist and playback options"><ListVideo size={18} /></button>
+                  <button type="button" className="vp-icon-btn" onClick={(e) => { e.stopPropagation(); setShowSettings(true); bump() }} aria-label="More options" title="More options"><MoreVertical size={18} /></button>
                 </div>
               </div>
-              <div className="vp-tools" role="toolbar" aria-label="Video features">
-                <ToolBtn icon={Moon} label="Night Mode" active={nightMode} onClick={() => { setNightMode(n => !n); bump() }} />
-                <ToolBtn icon={Repeat} label="A-B Repeat" active={abA !== null} onClick={() => { cycleAB(); bump() }} />
-                <ToolBtn icon={Layers} label="Pop-up Play" onClick={() => floatPlayer()} />
-                <ToolBtn icon={SlidersHorizontal} label="Equalizer" active={panel === 'eq'} onClick={() => { ensureAudioGraph(); openPanel('eq') }} />
-                <ToolBtn icon={FlipHorizontal} label="Mirror" active={mirror} onClick={() => { setMirror(m => !m); bump() }} />
-                <ToolBtn icon={Smartphone} label="Landscape" onClick={() => { void toggleOrientation(); bump() }} />
+              {/* Compact shortcuts: core controls plus the arrow that expands the rest */}
+              <div className="vp-tools" role="toolbar" aria-label="Video shortcuts">
+                <ToolBtn icon={Lock} label="Video Lock" active={locked} onClick={() => { setLocked(true); bump() }} />
                 <ToolBtn icon={muted ? VolumeX : Volume2} label="Mute" active={muted} onClick={() => { toggleMute(); bump() }} />
-                <ToolBtn icon={Headphones} label="Background Play" active={bgPlay} onClick={() => { setBgPlay(b => !b); bump() }} />
+                <ToolBtn icon={Headphones} label="Background Play" active={bgPlay} onClick={() => { toggleBgPlay() }} />
                 <ToolBtn icon={Gauge} label="Playback Speed" onClick={() => openPanel('speed')} badge={speed !== 1 ? speed + 'x' : undefined} />
-                <ToolBtn icon={ZoomIn} label="Zoom" active={zoom !== 1} onClick={() => { cycleZoom(); bump() }} badge={zoom !== 1 ? zoom + 'x' : undefined} />
-                <ToolBtn icon={Monitor} label="Aspect Ratio" active={aspect !== 'contain'} onClick={() => openPanel('aspect')} />
-                <ToolBtn icon={SubIcon} label="Subtitles (CC)" active={!!activeSub} onClick={() => openPanel('cc')} />
-                <ToolBtn icon={AudioLines} label="Audio Track" onClick={() => openPanel('audio')} />
-                <ToolBtn icon={AlignLeft} label="Sub Sync" active={(settings.subtitleOffset || 0) !== 0} onClick={() => openPanel('subsync')} />
-                <ToolBtn icon={Camera} label="Screenshot" onClick={() => { captureFrame(); bump() }} />
-                <ToolBtn icon={Info} label="Video Info" onClick={() => { setShowInfo(true); bump() }} />
-                <ToolBtn icon={SkipBack} label="Previous" onClick={() => { const target = prevEp || videos[Math.max(0, videos.findIndex(v => v.id === video.id) - 1)]; if (target) goToVideo(target.id) }} />
-                <ToolBtn icon={SkipForward} label="Next" onClick={() => { const target = nextEp || videos[Math.min(videos.length - 1, videos.findIndex(v => v.id === video.id) + 1)]; if (target) goToVideo(target.id) }} />
-                <ToolBtn icon={Lock} label="Screen Lock" onClick={() => { setLocked(true); bump() }} />
+                <button
+                  type="button"
+                  className={'vp-tool vp-tool-arrow' + (expandedTools ? ' active' : '')}
+                  onClick={(e) => { e.stopPropagation(); setExpandedTools(x => !x); bump() }}
+                  aria-label={expandedTools ? 'Hide more settings' : 'Show more settings'}
+                  aria-expanded={expandedTools}
+                  title={expandedTools ? 'Hide more settings' : 'More settings'}
+                >
+                  <span className="vp-tool-circle">{expandedTools ? <ChevronLeft size={18} /> : <ChevronRight size={18} />}</span>
+                  <span className="vp-tool-label">{expandedTools ? 'Less' : 'More'}</span>
+                </button>
               </div>
+              {expandedTools && (
+                <div className="vp-tools vp-tools-more" role="toolbar" aria-label="More video settings">
+                  <ToolBtn icon={Moon} label="Night Mode" active={nightMode} onClick={() => { setNightMode(n => !n); bump() }} />
+                  <ToolBtn icon={Repeat} label="A-B Repeat" active={abA !== null} onClick={() => { cycleAB(); bump() }} />
+                  <ToolBtn icon={Layers} label="Pop-up Play" onClick={() => floatPlayer()} />
+                  <ToolBtn icon={SlidersHorizontal} label="Equalizer" active={panel === 'eq'} onClick={() => { ensureAudioGraph(); openPanel('eq') }} />
+                  <ToolBtn icon={FlipHorizontal} label="Mirror" active={mirror} onClick={() => { setMirror(m => !m); bump() }} />
+                  <ToolBtn icon={Smartphone} label="Landscape" active={orientationLock !== 'auto'} onClick={() => { void cycleOrientation() }} badge={orientationLock === 'portrait' ? 'P' : orientationLock === 'landscape' ? 'L' : undefined} />
+                  <ToolBtn icon={ZoomIn} label="Zoom" active={zoom !== 1} onClick={() => { cycleZoom(); bump() }} badge={zoom !== 1 ? zoom + 'x' : undefined} />
+                  <ToolBtn icon={Monitor} label="Aspect Ratio" active={aspect !== 'contain'} onClick={() => openPanel('aspect')} />
+                  <ToolBtn icon={AlignLeft} label="Sub Sync" active={(settings.subtitleOffset || 0) !== 0} onClick={() => openPanel('subsync')} />
+                  <ToolBtn icon={AudioLines} label="Audio Track" onClick={() => openPanel('audio')} />
+                  <ToolBtn icon={Camera} label="Screenshot" onClick={() => { void captureFrame() }} />
+                  <ToolBtn icon={Info} label="Video Info" onClick={() => { setShowInfo(true); bump() }} />
+                </div>
+              )}
               {abA !== null && (
                 <div className="vp-ab-note">A-B loop: A {formatTime(abA)}{abB !== null ? ' → B ' + formatTime(abB) : ' · tap A-B Repeat again to set B'}</div>
               )}
@@ -906,25 +1207,14 @@ export default function VideoPlayerPage() {
                 <span className="vp-time" style={{ textAlign: 'right' }} aria-label="Total duration">{formatTime(duration)}</span>
               </div>
               <div className="vp-main-controls">
-                <button type="button" className="vp-ctrl" onClick={() => seekWithFeedback(-10, 'left')} aria-label="Rewind 10 seconds" title="Rewind 10 seconds">
-                  <RotateCcw size={22} /><span>10s</span>
+                <button type="button" className="vp-ctrl" onClick={() => { goPrev(); bump() }} aria-label="Previous video" title="Previous video">
+                  <SkipBack size={24} />
                 </button>
                 <button type="button" className="vp-ctrl vp-play" onClick={() => { togglePlay(); bump() }} aria-label={playing ? 'Pause' : 'Play'} title={playing ? 'Pause' : 'Play'}>
-                  {playing ? <Pause size={26} fill="#fff" /> : <Play size={26} fill="#fff" />}
+                  {playing ? <Pause size={28} fill="#fff" /> : <Play size={28} fill="#fff" />}
                 </button>
-                <button type="button" className="vp-ctrl" onClick={() => seekWithFeedback(10, 'right')} aria-label="Forward 10 seconds" title="Forward 10 seconds">
-                  <FastForward size={22} /><span>10s</span>
-                </button>
-                <button type="button" className="vp-ctrl vp-secondary" onClick={() => { toggleFullscreen(); bump() }} aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'} title={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}>
-                  {fullscreen ? <Minimize size={20} /> : <Maximize size={20} />}
-                </button>
-                {castSupported && (
-                  <button type="button" className="vp-ctrl vp-secondary" onClick={() => { void startCast(); bump() }} aria-label="Cast" title="Cast">
-                    <Cast size={19} />
-                  </button>
-                )}
-                <button type="button" className="vp-ctrl vp-secondary" onClick={() => { void togglePip(); bump() }} aria-label="Picture in picture" title="Picture in picture">
-                  <PictureInPicture2 size={19} />
+                <button type="button" className="vp-ctrl" onClick={() => { goNext(); bump() }} aria-label="Next video" title="Next video">
+                  <SkipForward size={24} />
                 </button>
               </div>
             </div>
@@ -965,8 +1255,8 @@ export default function VideoPlayerPage() {
 
           {series && (prevEp || nextEp) && (
             <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
-              {prevEp && <button className="btn btn-ghost" onClick={() => goToVideo(prevEp.id)}><SkipBack size={14} /> Previous: {episodeLabel(prevEp)}</button>}
-              {nextEp && <button className="btn btn-ghost" onClick={() => goToVideo(nextEp.id)}><SkipForward size={14} /> Next: {episodeLabel(nextEp)}</button>}
+              {prevEp && <button className="btn btn-ghost" onClick={goPrev}><SkipBack size={14} /> Previous: {episodeLabel(prevEp)}</button>}
+              {nextEp && <button className="btn btn-ghost" onClick={goNext}><SkipForward size={14} /> Next: {episodeLabel(nextEp)}</button>}
             </div>
           )}
 
@@ -991,9 +1281,12 @@ export default function VideoPlayerPage() {
           ))}
           <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
             <button className={'chip' + (cinema ? ' active' : '')} onClick={() => setCinema(!cinema)}>Cinema mode</button>
-            <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={captureFrame}><Camera size={13} /> Capture frame (PNG)</button>
+            <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => { void captureFrame() }}><Camera size={13} /> Capture frame (PNG)</button>
             <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => setSettings({ videoColour: { brightness: 1, contrast: 1, saturation: 1, hue: 0 } })}>Reset colour</button>
             <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={floatPlayer}>Float over other pages</button>
+            <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => { toggleFullscreen(); bump() }}>{fullscreen ? <Minimize size={13} /> : <Maximize size={13} />} {fullscreen ? 'Exit fullscreen' : 'Fullscreen'}</button>
+            <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => { void togglePip(); bump() }}><PictureInPicture2 size={13} /> Picture in picture</button>
+            <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => { void startCast(); bump() }}><Cast size={13} /> Cast</button>
           </div>
           {captureMsg && <div style={{ fontSize: 12, color: 'var(--accent)', marginBottom: 8 }}>{captureMsg}</div>}
 
@@ -1072,7 +1365,7 @@ export default function VideoPlayerPage() {
 
           {castNote && <div style={{ fontSize: 12, color: 'var(--accent)', marginBottom: 8 }}>{castNote}</div>}
           <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
-            Single tap shows or hides the controls. Double-tap the centre to play or pause. Double-tap the left or right side to skip 10 seconds. Press and hold for 2x speed; release to restore.
+            Single tap shows or hides the controls; they hide after 4 seconds while playing and stay visible while paused. Swipe left or right on the video to seek continuously. Swipe up or down on the left side for brightness and on the right side for volume. Double-tap the centre to play or pause. Double-tap the left or right side to skip 10 seconds. Press and hold for 2x speed; release to restore.
             {nextEp ? ' When this episode ends, the next episode starts automatically after a short countdown.' : ''}
           </div>
         </div>
