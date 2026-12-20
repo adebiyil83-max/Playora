@@ -80,7 +80,9 @@ function parseSrt(text: string): Cue[] {
     if (idx < 0) continue
     const [a, c] = lines[idx].split('-->')
     const start = tsToSec(a)
-    const end = tsToSec((c || '').split(/\s+/)[0] || '')
+    // Trim first: the end time starts after the arrow, so it begins with a space.
+    const end = tsToSec((c || '').trim().split(/\s+/)[0] || '')
+    if (!(end > start)) continue
     const txt = cleanText(lines.slice(idx + 1).join('\n'))
     if (txt) cues.push({ start, end, text: txt })
   }

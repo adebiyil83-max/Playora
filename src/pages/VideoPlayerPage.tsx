@@ -219,26 +219,40 @@ export default function VideoPlayerPage() {
     }
   }
 
+  // Show the cue for the current position right after a subtitle source is chosen, even while paused.
+  const refreshCueAt = (t: number) => {
+    const curSettings = useStore.getState().settings
+    const off = (curSettings.subtitleOffset || 0) - (curSettings.videoAudioOffsetMs || 0) / 1000
+    const cue = cuesRef.current.find(c => t >= c.start + off && t <= c.end + off)
+    setSubtitleText(cue ? cue.text : '')
+  }
+
   // Load subtitle cues for the selected source (embedded track, sidecar file or downloaded text).
   useEffect(() => {
     cuesRef.current = []
     setSubtitleText('')
     if (!video || subChoice.kind === 'off') return
     let alive = true
+    const currentTime = vref.current?.currentTime || 0
     if (subChoice.kind === 'embedded') {
       const track = embeddedTracks.find(t => t.index === subChoice.index)
-      if (track) cuesRef.current = track.cues
+      if (track) { cuesRef.current = track.cues; refreshCueAt(currentTime) }
       return
     }
     if (subChoice.kind === 'inline') {
       cuesRef.current = parseSubtitle(subChoice.text, subChoice.name)
       if (!cuesRef.current.length) setSubNotice('The subtitle file has no readable cues.')
+      else refreshCueAt(currentTime)
       return
     }
     const url = subChoice.url
     const name = subChoice.name || ''
     fetchSubtitleText(url)
-      .then(text => { if (alive) cuesRef.current = parseSubtitle(text, name) })
+      .then(text => {
+        if (!alive) return
+        cuesRef.current = parseSubtitle(text, name)
+        refreshCueAt(vref.current?.currentTime || 0)
+      })
       .catch(() => { if (alive) setSubNotice('The subtitle file could not be read.') })
     return () => { alive = false }
   }, [subChoice.kind, subChoice.kind === 'embedded' ? subChoice.index : '', subChoice.kind === 'url' ? subChoice.url : '', subChoice.kind === 'inline' ? subChoice.name : '', embeddedTracks, video?.id])
