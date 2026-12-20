@@ -8,7 +8,7 @@ import type {
 
 export const DASHBOARD_WIDGETS = ['quick', 'recent', 'continue', 'added', 'favourites', 'playlists', 'queues'] as const
 
-export const DEFAULT_BOTTOM_NAV = ['/', '/music', '/videos', '/playlists', '/settings']
+export const DEFAULT_BOTTOM_NAV = ['/', '/music', '/videos', '/playlists', '/more']
 export const DEFAULT_PLAYER_CONTROLS = ['prev', 'play', 'next', 'queue']
 
 const defaultSettings: AppSettings = {
@@ -58,8 +58,12 @@ const defaultSettings: AppSettings = {
   playerControls: [...DEFAULT_PLAYER_CONTROLS],
   gestures: { swipeSeek: true, doubleTapPlay: true, longPressFav: true },
   videoColour: { brightness: 1, contrast: 1, saturation: 1, hue: 0 },
-  subtitlePrefs: { fontSize: 18, position: 'bottom', background: false },
+  subtitlePrefs: { fontSize: 18, position: 'bottom', background: false, color: '#ffffff' },
   videoAudioOffsetMs: 0,
+  opensubtitlesApiKey: '',
+  opensubtitlesUsername: '',
+  opensubtitlesPassword: '',
+  subtitleSearchLanguage: 'en',
 }
 
 /** The ten listening environments. Each stores its own saved settings snapshot. */
@@ -612,11 +616,18 @@ export const useStore = create<AppState>()(
         const s = get()
         const p = s.player
         if (!p.queue.length) return
+        // Standard player behaviour: more than 3 seconds in restarts the current track.
         if (p.position > 3) { set((st) => ({ player: { ...st.player, position: 0 } })); return }
         let ni = p.queueIndex - 1
+        if (p.shuffle && p.queue.length > 1) {
+          ni = (p.queueIndex - 1 - Math.floor(Math.random() * (p.queue.length - 1)) + p.queue.length * 2) % p.queue.length
+        }
         if (ni < 0) ni = p.repeat === 'all' ? p.queue.length - 1 : 0
         const id = p.queue[ni]
         set((st) => ({ player: { ...st.player, queueIndex: ni, currentTrackId: id, position: 0, isPlaying: true } }))
+        get().recordPlay(id, 'audio')
+        const t = s.tracks.find(x => x.id === id)
+        if (t) get().updateTrack(id, { lastPlayedAt: Date.now(), playCount: t.playCount + 1 })
       },
       toggleShuffle: () => set((s) => ({ player: { ...s.player, shuffle: !s.player.shuffle } })),
       cycleRepeat: () => set((s) => {
@@ -658,6 +669,10 @@ export const useStore = create<AppState>()(
         settings.subtitlePrefs = { ...current.settings.subtitlePrefs, ...((p.settings || {}).subtitlePrefs || {}) }
         if (!Array.isArray(settings.dashboardWidgets) || !settings.dashboardWidgets.length) settings.dashboardWidgets = [...DASHBOARD_WIDGETS]
         if (!Array.isArray(settings.bottomNav) || settings.bottomNav.length < 2) settings.bottomNav = [...DEFAULT_BOTTOM_NAV]
+        // Settings/More swap: the old bottom-bar Settings slot becomes More. The Settings page opens from the top bar.
+        if (settings.bottomNav.includes('/settings') && !settings.bottomNav.includes('/more')) {
+          settings.bottomNav = settings.bottomNav.map(p => (p === '/settings' ? '/more' : p))
+        }
         if (!Array.isArray(settings.playerControls) || !settings.playerControls.length) settings.playerControls = [...DEFAULT_PLAYER_CONTROLS]
         const player = { ...current.player, ...(p.player || {}) }
         // an interrupted session restores paused; the user chooses when to continue

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useStore } from '../store'
 import { formatTime } from '../utils/format'
+import Cover from '../components/Cover'
 import { hasNative, isNative, nativePlatform } from '../utils/native'
 import { Play, Pause, SkipBack, SkipForward, Mic, MicOff, Volume2, Volume1, ArrowLeft, Moon, Heart, ShieldCheck } from 'lucide-react'
 
@@ -158,10 +159,10 @@ export default function Driving() {
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', maxWidth: 620, width: '100%', margin: '0 auto' }}>
         <div style={{ textAlign: 'center', marginBottom: 18 }}>
           <div style={{ width: 170, height: 170, borderRadius: 28, margin: '0 auto 14px', overflow: 'hidden', background: 'linear-gradient(135deg,#2a1a4a,#1a2a4a)', display: 'grid', placeItems: 'center', boxShadow: '0 0 44px rgba(124,58,237,.45)' }}>
-            {track?.cover ? <img src={track.cover} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <span style={{ fontSize: 64 }}>♪</span>}
+            {track ? <Cover src={track.cover} alt="" /> : <span style={{ fontSize: 64 }}>♪</span>}
           </div>
           <div style={{ fontSize: 26, fontWeight: 800, lineHeight: 1.2 }}>{track ? track.name : 'Nothing is playing'}</div>
-          <div style={{ fontSize: 16, opacity: 0.8, marginTop: 4 }}>{track ? track.artist : 'Open Music or the File Manager to start'}</div>
+          <div style={{ fontSize: 16, opacity: 0.8, marginTop: 4 }}>{track ? track.artist : 'Open Music to start a song'}</div>
           {track && <div style={{ fontSize: 13, opacity: 0.6, marginTop: 4 }}>{formatTime(player.position)} / {formatTime(player.duration)}</div>}
         </div>
 
@@ -213,7 +214,7 @@ export default function Driving() {
         </div>
 
         {tracks.length === 0 && (
-          <div style={{ marginTop: 12, fontSize: 13, textAlign: 'center', opacity: 0.8 }}>Your library is empty. Exit driving mode and add music in the File Manager.</div>
+          <div style={{ marginTop: 12, fontSize: 13, textAlign: 'center', opacity: 0.8 }}>Your library is empty. Exit driving mode and add music in the Music section.</div>
         )}
         {tracks.length > 0 && !track && (
           <button className="btn btn-primary" style={{ marginTop: 12, justifyContent: 'center' }} onClick={() => playTrack(tracks[0].id, tracks.slice(0, 100).map(t => t.id))}>

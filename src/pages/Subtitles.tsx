@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { parseSrt } from '../utils/format'
+import { parseSubtitle } from '../utils/subtitles'
 import { Upload, Download, Languages } from 'lucide-react'
 
 export default function Subtitles() {
@@ -13,7 +13,7 @@ export default function Subtitles() {
   const load = (file: File, target: 'main'|'second') => {
     const r = new FileReader()
     r.onload = () => {
-      const parsed = parseSrt(String(r.result))
+      const parsed = parseSubtitle(String(r.result), file.name)
       if (target === 'main') setCues(parsed)
       else setSecond(parsed)
     }
@@ -50,7 +50,7 @@ export default function Subtitles() {
         <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
           <label className="btn btn-primary" style={{ cursor: 'pointer' }}>
             <Upload size={16} /> Load primary .srt
-            <input type="file" accept=".srt,.vtt" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => e.target.files?.[0] && load(e.target.files[0], 'main')} />
+            <input type="file" accept=".srt,.vtt,.ass,.ssa" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => e.target.files?.[0] && load(e.target.files[0], 'main')} />
           </label>
           <label className="btn btn-ghost" style={{ cursor: 'pointer' }}>
             <Upload size={16} /> Load secondary .srt

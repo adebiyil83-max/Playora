@@ -140,8 +140,8 @@ export default function Search() {
       {result.total === 0 ? (
         <div className="empty">
           <h3>{tracks.length + videos.length === 0 ? 'Your library is empty' : 'No matches'}</h3>
-          <p>{tracks.length + videos.length === 0 ? 'Add device folders in the File Manager, then search again.' : 'Change the words or clear some filters.'}</p>
-          {tracks.length + videos.length === 0 && <button className="btn btn-primary" style={{ marginTop: 10 }} onClick={() => navigate('/files')}>Open File Manager</button>}
+          <p>{tracks.length + videos.length === 0 ? 'Add or scan your media in Settings → Device storage & files, then search again.' : 'Change the words or clear some filters.'}</p>
+          {tracks.length + videos.length === 0 && <button className="btn btn-primary" style={{ marginTop: 10 }} onClick={() => navigate('/settings')}>Open Settings</button>}
         </div>
       ) : (
         <>

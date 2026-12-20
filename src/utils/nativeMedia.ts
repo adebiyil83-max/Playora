@@ -281,7 +281,12 @@ async function doImport(kind: 'audio' | 'video' | 'all', userInitiated: boolean)
       const p = parseName(fileName)
       let dur = typeof item.duration === 'number' ? item.duration : 0
       if (!dur && !userInitiated) { try { dur = await probeAudio(url) } catch { /* ignore */ } }
-      const albumArt = item.albumId ? ('content://media/external/audio/albumart/' + item.albumId) : null
+      // Album art content URI -> loopback URL so the WebView can show it directly.
+      let albumArt: string | null = null
+      if (item.albumId) {
+        const artUri = 'content://media/external/audio/albumart/' + item.albumId
+        albumArt = (await nativeStreamUrl(artUri)) || null
+      }
       newTracks.push({
         id: uid(),
         name: item.title || p.name,
@@ -317,6 +322,9 @@ async function doImport(kind: 'audio' | 'video' | 'all', userInitiated: boolean)
         continue
       }
       const vDur = typeof item.duration === 'number' ? item.duration : 0
+      const sidecars = (item.subtitles || [])
+        .filter(s => s && s.name && (s.url || s.uri))
+        .map(s => ({ name: s.name, url: s.url || s.uri || '' }))
       const v: VideoItem = {
         id: uid(),
         name: item.title || fileName.replace(/\.[^.]+$/, ''),
@@ -330,7 +338,9 @@ async function doImport(kind: 'audio' | 'video' | 'all', userInitiated: boolean)
         lastWatchedAt: null,
         position: 0,
         favorite: false,
-        subtitleUrl: null,
+        subtitleUrl: sidecars[0]?.url ?? null,
+        subtitleName: sidecars[0]?.name,
+        availableSubtitles: sidecars,
         source: 'device',
         fileId: fid,
         rootId: NATIVE_ROOT_ID,

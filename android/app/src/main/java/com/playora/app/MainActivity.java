@@ -1,15 +1,35 @@
 package com.playora.app;
 
 import android.app.Activity;
+import android.app.PendingIntent;
+import android.app.PictureInPictureParams;
+import android.app.RemoteAction;
+import android.content.BroadcastReceiver;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.database.ContentObserver;
+import android.graphics.drawable.Icon;
 import android.media.AudioManager;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.util.Rational;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.ByteBuffer;
+import java.util.HashMap;
+import java.util.Map;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.WindowManager;
@@ -83,7 +103,7 @@ public class MainActivity extends AppCompatActivity {
     private WebView webView;
     private ValueCallback<Uri[]> fileCallback;
 
-    // The playback service sends notification / headset commands back to the WebView player.
+    // The playback service and widgets send commands back to the WebView player.
     private static WeakReference<MainActivity> current = null;
 
     static void dispatchMediaAction(final String action) {
@@ -95,6 +115,88 @@ public class MainActivity extends AppCompatActivity {
         } catch (Throwable t) {
             Log.e(TAG, "dispatchMediaAction failed", t);
         }
+    }
+
+    // ---------------- Picture-in-Picture ----------------
+    public static final String ACTION_PIP = "com.playora.app.PIP_ACTION";
+    private boolean pipEnabled = false;
+    private int pipWidth = 16;
+    private int pipHeight = 9;
+    private boolean pipPlaying = false;
+    private boolean pipPrev = false;
+    private boolean pipNext = false;
+    private boolean pipReceiverRegistered = false;
+
+    private final BroadcastReceiver pipReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            String act = intent != null ? intent.getStringExtra("action") : null;
+            if (act == null) return;
+            if ("toggle".equals(act)) dispatchMediaAction(pipPlaying ? "pause" : "play");
+            else if ("prev".equals(act)) dispatchMediaAction("prev");
+            else if ("next".equals(act)) dispatchMediaAction("next");
+        }
+    };
+
+    private PendingIntent pipActionIntent(int code, String action) {
+        Intent i = new Intent(ACTION_PIP);
+        i.setPackage(getPackageName());
+        i.putExtra("action", action);
+        return PendingIntent.getBroadcast(this, 900 + code, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private void applyPipParams() {
+        if (Build.VERSION.SDK_INT < 26) return;
+        try {
+            int w = Math.max(1, pipWidth);
+            int h = Math.max(1, pipHeight);
+            // Keep a sensible aspect ratio for PiP.
+            if (w > h * 2) w = h * 2;
+            if (h > w * 2) h = w * 2;
+            List<RemoteAction> actions = new ArrayList<>();
+            if (pipPrev) {
+                Intent pi = new Intent(ACTION_PIP); pi.setPackage(getPackageName()); pi.putExtra("action", "prev");
+                PendingIntent pIntent = PendingIntent.getBroadcast(this, 901, pi, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                actions.add(new RemoteAction(Icon.createWithResource(this, android.R.drawable.ic_media_previous), "Previous", "Previous", pIntent));
+            }
+            actions.add(new RemoteAction(
+                    Icon.createWithResource(this, pipPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play),
+                    pipPlaying ? "Pause" : "Play", pipPlaying ? "Pause" : "Play", pipActionIntent(0, "toggle")));
+            if (pipNext) {
+                Intent ni = new Intent(ACTION_PIP); ni.setPackage(getPackageName()); ni.putExtra("action", "next");
+                PendingIntent nIntent = PendingIntent.getBroadcast(this, 902, ni, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                actions.add(new RemoteAction(Icon.createWithResource(this, android.R.drawable.ic_media_next), "Next", "Next", nIntent));
+            }
+            PictureInPictureParams.Builder b = new PictureInPictureParams.Builder()
+                    .setAspectRatio(new Rational(w, h))
+                    .setActions(actions);
+            if (Build.VERSION.SDK_INT >= 31) {
+                b.setAutoEnterEnabled(pipEnabled);
+                b.setSeamlessResizeEnabled(true);
+            }
+            setPictureInPictureParams(b.build());
+        } catch (Throwable t) {
+            Log.w(TAG, "PiP params failed", t);
+        }
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        try {
+            if (pipEnabled && Build.VERSION.SDK_INT >= 26 && Build.VERSION.SDK_INT < 31 && !isInPictureInPictureMode()) {
+                applyPipParams();
+                enterPictureInPictureMode();
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "enter PiP failed", t);
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        evalJs("window.__playoraPip && window.__playoraPip(" + isInPictureInPictureMode + ")");
     }
 
     // Android media library change notifications (new or deleted music / videos).
@@ -227,6 +329,12 @@ public class MainActivity extends AppCompatActivity {
 
         ensureMediaServer();
         startMediaObserver();
+        try {
+            ContextCompat.registerReceiver(this, pipReceiver, new IntentFilter(ACTION_PIP), ContextCompat.RECEIVER_NOT_EXPORTED);
+            pipReceiverRegistered = true;
+        } catch (Throwable t) {
+            Log.w(TAG, "PiP action receiver failed", t);
+        }
 
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
@@ -446,6 +554,252 @@ public class MainActivity extends AppCompatActivity {
         } catch (Throwable t) {
             Log.e(TAG, "playback service start failed", t);
         }
+    }
+
+    /** Full media notification update: title, artist, artwork, progress and buttons. */
+    private void sendPlaybackFullIntent(JSONObject o) {
+        try {
+            boolean playing = o.optBoolean("playing", false);
+            boolean isVideo = o.optBoolean("isVideo", false);
+            if (isVideo) {
+                pipPlaying = playing;
+                pipPrev = o.optBoolean("hasPrev", false);
+                pipNext = o.optBoolean("hasNext", false);
+                applyPipParams();
+            }
+            if (!playing && !PlaybackService.running) return;
+            Intent i = new Intent(this, PlaybackService.class);
+            i.setAction(PlaybackService.ACTION_UPDATE_FULL);
+            i.putExtra(PlaybackService.EXTRA_TITLE, o.optString("title", "PLAYORA"));
+            i.putExtra(PlaybackService.EXTRA_ARTIST, o.optString("artist", ""));
+            i.putExtra(PlaybackService.EXTRA_ALBUM, o.optString("album", ""));
+            i.putExtra(PlaybackService.EXTRA_ARTWORK, o.optString("artwork", ""));
+            i.putExtra(PlaybackService.EXTRA_PLAYING, playing);
+            i.putExtra(PlaybackService.EXTRA_HAS_PREV, o.optBoolean("hasPrev", false));
+            i.putExtra(PlaybackService.EXTRA_HAS_NEXT, o.optBoolean("hasNext", false));
+            i.putExtra(PlaybackService.EXTRA_POSITION_MS, o.optLong("positionMs", 0));
+            i.putExtra(PlaybackService.EXTRA_DURATION_MS, o.optLong("durationMs", 0));
+            i.putExtra(PlaybackService.EXTRA_IS_VIDEO, isVideo);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
+            else startService(i);
+        } catch (Throwable t) {
+            Log.e(TAG, "full playback update failed", t);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Embedded subtitle extraction (MediaExtractor: MKV, MP4, WebM text tracks)
+    // ------------------------------------------------------------------
+
+    private Uri resolveMediaUri(String videoUrl) {
+        try {
+            if (videoUrl == null) return null;
+            if (videoUrl.startsWith("content://")) return Uri.parse(videoUrl);
+            int q = videoUrl.indexOf("?u=");
+            if (q >= 0) {
+                String raw = videoUrl.substring(q + 3);
+                return Uri.parse(URLDecoder.decode(raw, "UTF-8"));
+            }
+        } catch (Throwable t) { /* ignore */ }
+        return null;
+    }
+
+    private static double assTimeToSec(String s) {
+        try {
+            String[] p = s.trim().split(":");
+            if (p.length == 3) return Integer.parseInt(p[0]) * 3600 + Integer.parseInt(p[1]) * 60 + Double.parseDouble(p[2]);
+            if (p.length == 2) return Integer.parseInt(p[0]) * 60 + Double.parseDouble(p[1]);
+            return Double.parseDouble(s.trim());
+        } catch (Throwable t) { return 0; }
+    }
+
+    private static double vttTimeToSec(String s) {
+        try {
+            String v = s.trim().replace(',', '.');
+            String[] p = v.split(":");
+            if (p.length == 3) return Integer.parseInt(p[0]) * 3600 + Integer.parseInt(p[1]) * 60 + Double.parseDouble(p[2]);
+            if (p.length == 2) return Integer.parseInt(p[0]) * 60 + Double.parseDouble(p[1]);
+            return Double.parseDouble(v);
+        } catch (Throwable t) { return 0; }
+    }
+
+    private static String cleanSubtitleText(String t) {
+        if (t == null) return "";
+        String s = t.replaceAll("\\{[^}]*\\}", "");
+        s = s.replaceAll("<[^>]+>", "");
+        s = s.replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ");
+        return s.trim();
+    }
+
+    private static String languageName(String code) {
+        if (code == null) return "";
+        String c = code.trim().toLowerCase(Locale.US);
+        switch (c) {
+            case "en": case "eng": case "english": return "English";
+            case "fr": case "fre": case "fra": case "french": return "French";
+            case "es": case "spa": case "spanish": return "Spanish";
+            case "de": case "ger": case "deu": case "german": return "German";
+            case "it": case "ita": case "italian": return "Italian";
+            case "pt": case "por": case "portuguese": return "Portuguese";
+            case "ar": case "ara": case "arabic": return "Arabic";
+            case "hi": case "hin": case "hindi": return "Hindi";
+            case "ru": case "rus": case "russian": return "Russian";
+            case "zh": case "chi": case "zho": case "chinese": return "Chinese";
+            case "ja": case "jpn": case "japanese": return "Japanese";
+            case "ko": case "kor": case "korean": return "Korean";
+            case "nl": case "dut": case "nld": case "dutch": return "Dutch";
+            case "tr": case "tur": case "turkish": return "Turkish";
+            case "pl": case "pol": case "polish": return "Polish";
+            case "sv": case "swe": case "swedish": return "Swedish";
+            default: return code;
+        }
+    }
+
+    private static boolean isSubtitleFormat(MediaFormat fmt) {
+        try {
+            String mime = fmt.getString(MediaFormat.KEY_MIME);
+            if (mime == null) return false;
+            String m = mime.toLowerCase(Locale.US);
+            return m.startsWith("text/") || m.startsWith("application/x-subrip") || m.startsWith("application/x-quicktime-tx3g")
+                    || m.contains("subrip") || m.contains("ssa") || m.contains("ass") || m.contains("webvtt") || m.contains("ttml") || m.contains("tx3g")
+                    || m.equals("application/ttml+xml");
+        } catch (Throwable t) { return false; }
+    }
+
+    private String extractSubtitlesJson(String videoUrl) {
+        JSONObject out = new JSONObject();
+        JSONArray tracksJson = new JSONArray();
+        MediaExtractor extractor = null;
+        try {
+            Uri uri = resolveMediaUri(videoUrl);
+            if (uri == null) {
+                out.put("tracks", tracksJson);
+                out.put("error", "no_uri");
+                return out.toString();
+            }
+            extractor = new MediaExtractor();
+            extractor.setDataSource(this, uri, null);
+            int count = extractor.getTrackCount();
+            for (int i = 0; i < count; i++) {
+                MediaFormat fmt = extractor.getTrackFormat(i);
+                if (!isSubtitleFormat(fmt)) continue;
+                String mime = fmt.getString(MediaFormat.KEY_MIME);
+                String m = mime == null ? "" : mime.toLowerCase(Locale.US);
+                String langRaw = "";
+                try { langRaw = fmt.getString(MediaFormat.KEY_LANGUAGE); } catch (Throwable t) { }
+                String lang = languageName(langRaw);
+                JSONArray cues = new JSONArray();
+                try {
+                    extractor.selectTrack(i);
+                    extractor.seekTo(0, MediaExtractor.SEEK_TO_CLOSEST_SYNC);
+                    List<long[]> times = new ArrayList<>();
+                    List<byte[]> datas = new ArrayList<>();
+                    int bufSize = 256 * 1024;
+                    try {
+                        int maxInput = fmt.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE);
+                        if (maxInput > 0) bufSize = Math.min(Math.max(maxInput, 256 * 1024), 4 * 1024 * 1024);
+                    } catch (Throwable t) { }
+                    while (datas.size() < 6000) {
+                        long tUs = extractor.getSampleTime();
+                        if (tUs < 0) break;
+                        ByteBuffer buf = ByteBuffer.allocate(bufSize);
+                        int read = extractor.readSampleData(buf, 0);
+                        if (read > 0) {
+                            byte[] data = new byte[read];
+                            buf.position(0);
+                            buf.get(data);
+                            times.add(new long[]{ tUs });
+                            datas.add(data);
+                        }
+                        if (!extractor.advance()) break;
+                    }
+                    extractor.unselectTrack(i);
+                    boolean isAss = m.contains("ssa") || m.contains("ass") || m.contains("x-ass");
+                    boolean isTx3g = m.contains("tx3g") || m.contains("quicktime");
+                    boolean isVtt = m.contains("webvtt") || m.contains("vtt");
+                    for (int s = 0; s < datas.size(); s++) {
+                        double start = times.get(s)[0] / 1000000.0;
+                        double end = s + 1 < times.size() ? times.get(s + 1)[0] / 1000000.0 : start + 4.0;
+                        String text = "";
+                        if (isTx3g) {
+                            byte[] d = datas.get(s);
+                            if (d.length >= 2) {
+                                int len = ((d[0] & 0xFF) << 8) | (d[1] & 0xFF);
+                                int off = 2;
+                                int avail = Math.min(len, d.length - off);
+                                if (avail > 0) {
+                                    text = new String(d, off, avail, "UTF-16BE");
+                                    int nul = text.indexOf('\u0000');
+                                    if (nul >= 0) text = text.substring(0, nul);
+                                }
+                            }
+                        } else {
+                            text = new String(datas.get(s), StandardCharsets.UTF_8);
+                        }
+                        text = cleanSubtitleText(text);
+                        if (isAss) {
+                            int di = text.indexOf("Dialogue:");
+                            if (di >= 0) {
+                                String body = text.substring(di + 9).trim();
+                                String[] parts = body.split(",");
+                                if (parts.length >= 10) {
+                                    start = assTimeToSec(parts[1]);
+                                    end = assTimeToSec(parts[2]);
+                                    StringBuilder tb = new StringBuilder();
+                                    for (int k = 9; k < parts.length; k++) { if (k > 9) tb.append(','); tb.append(parts[k]); }
+                                    text = cleanSubtitleText(tb.toString());
+                                }
+                            }
+                        } else if (isVtt && text.contains("-->")) {
+                            String[] lines = text.split("\n");
+                            for (int li = 0; li < lines.length; li++) {
+                                if (lines[li].contains("-->")) {
+                                    String[] ab = lines[li].split("-->");
+                                    if (ab.length == 2) {
+                                        start = vttTimeToSec(ab[0].replaceAll("[a-zA-Z].*$", ""));
+                                        end = vttTimeToSec(ab[1].trim().split("\\s+")[0]);
+                                    }
+                                    StringBuilder tb = new StringBuilder();
+                                    for (int k = li + 1; k < lines.length; k++) { if (tb.length() > 0) tb.append('\n'); tb.append(lines[k]); }
+                                    text = cleanSubtitleText(tb.toString());
+                                    break;
+                                }
+                            }
+                        }
+                        if (text == null || text.isEmpty()) continue;
+                        if (end <= start) end = start + 2.0;
+                        JSONObject cue = new JSONObject();
+                        cue.put("start", start);
+                        cue.put("end", end);
+                        cue.put("text", text);
+                        cues.put(cue);
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "subtitle track " + i + " failed: " + t.getMessage());
+                    try { extractor.unselectTrack(i); } catch (Throwable t2) { }
+                }
+                if (cues.length() == 0) continue;
+                JSONObject track = new JSONObject();
+                track.put("index", i);
+                track.put("format", mime);
+                track.put("language", lang.isEmpty() ? "" : lang);
+                String label = lang.isEmpty() ? ("Subtitle " + (tracksJson.length() + 1)) : lang;
+                try {
+                    String title = fmt.getString("track-name");
+                    if (title != null && !title.isEmpty()) label = title + (lang.isEmpty() ? "" : " (" + lang + ")");
+                } catch (Throwable t) { }
+                track.put("label", label);
+                track.put("cues", cues);
+                tracksJson.put(track);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "embedded subtitle scan failed: " + t.getMessage());
+            try { out.put("error", t.getClass().getSimpleName()); } catch (Throwable t2) { }
+        } finally {
+            try { if (extractor != null) extractor.release(); } catch (Throwable t) { }
+        }
+        try { out.put("tracks", tracksJson); } catch (Throwable t) { }
+        return out.toString();
     }
 
     // ------------------------------------------------------------------
@@ -1090,6 +1444,7 @@ public class MainActivity extends AppCompatActivity {
                             try { if (c != null) c.close(); } catch (Exception e) { }
                         }
                     }
+                    try { attachSidecarSubtitles(items, vols); } catch (Throwable t) { }
                     diag.put("videoTableCount", videoCount);
                     diag.put("filesFallbackCount", fallbackCount);
                     diag.put("videoCount", videoCount + fallbackCount);
@@ -1309,6 +1664,199 @@ public class MainActivity extends AppCompatActivity {
                 return null;
             }
         }
+
+        /** Runs on a background thread. Returns JSON { status, body } or { status: 0, error }. */
+        @JavascriptInterface
+        public String httpRequest(String method, String urlStr, String headersJson, String body) {
+            JSONObject out = new JSONObject();
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(25000);
+                conn.setInstanceFollowRedirects(true);
+                conn.setRequestMethod(method == null || method.isEmpty() ? "GET" : method.toUpperCase(Locale.US));
+                conn.setRequestProperty("User-Agent", "PLAYORA v4.2.0");
+                if (headersJson != null && !headersJson.isEmpty()) {
+                    try {
+                        JSONObject h = new JSONObject(headersJson);
+                        java.util.Iterator<String> it = h.keys();
+                        while (it.hasNext()) {
+                            String k = it.next();
+                            String v = h.optString(k, "");
+                            if (k != null && !k.isEmpty()) conn.setRequestProperty(k, v);
+                        }
+                    } catch (Throwable t) { }
+                }
+                boolean hasBody = body != null && !body.isEmpty() && !"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method);
+                if (hasBody) {
+                    conn.setDoOutput(true);
+                    OutputStream os = conn.getOutputStream();
+                    os.write(body.getBytes(StandardCharsets.UTF_8));
+                    os.flush();
+                    os.close();
+                }
+                int status = conn.getResponseCode();
+                InputStream in = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                StringBuilder sb = new StringBuilder();
+                if (in != null) {
+                    BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+                    char[] buf = new char[8192];
+                    int n;
+                    while ((n = br.read(buf)) > 0 && sb.length() < 4000000) sb.append(buf, 0, n);
+                    br.close();
+                }
+                out.put("status", status);
+                out.put("body", sb.toString());
+            } catch (Throwable t) {
+                try {
+                    out.put("status", 0);
+                    out.put("body", "");
+                    out.put("error", t.getClass().getSimpleName() + ": " + t.getMessage());
+                } catch (Throwable t2) { }
+            } finally {
+                try { if (conn != null) conn.disconnect(); } catch (Throwable t) { }
+            }
+            return out.toString();
+        }
+
+        /** Extract embedded subtitle tracks on a background thread. Answer goes to window.__playoraSubsResult. */
+        @JavascriptInterface
+        public void startExtractSubtitles(final String videoUrl, final String requestId) {
+            final String rid = requestId == null ? "" : requestId;
+            try {
+                bgPool.execute(() -> {
+                    String json;
+                    try {
+                        long t0 = System.currentTimeMillis();
+                        json = extractSubtitlesJson(videoUrl);
+                        Log.i(TAG, "subtitle extraction done in " + (System.currentTimeMillis() - t0) + " ms");
+                    } catch (Throwable t) {
+                        Log.e(TAG, "subtitle extraction failed", t);
+                        json = "{\"tracks\":[]}";
+                    }
+                    evalJs("window.__playoraSubsResult && window.__playoraSubsResult("
+                            + JSONObject.quote(rid) + ", " + JSONObject.quote(json) + ")");
+                });
+            } catch (Throwable t) {
+                evalJs("window.__playoraSubsResult && window.__playoraSubsResult(" + JSONObject.quote(rid) + ", \"{\\\"tracks\\\":[]}\")");
+            }
+        }
+
+        /** Turn the system Picture-in-Picture window on or off for the current video. */
+        @JavascriptInterface
+        public void setPipEnabled(final boolean enabled, final int width, final int height) {
+            runOnUiThread(() -> {
+                try {
+                    pipEnabled = enabled;
+                    if (width > 0 && height > 0) { pipWidth = width; pipHeight = height; }
+                    applyPipParams();
+                } catch (Throwable t) {
+                    Log.w(TAG, "setPipEnabled failed", t);
+                }
+            });
+        }
+
+        /** Opens the Picture-in-Picture window now (from the player button). */
+        @JavascriptInterface
+        public void enterPip() {
+            runOnUiThread(() -> {
+                try {
+                    if (Build.VERSION.SDK_INT >= 26) {
+                        applyPipParams();
+                        enterPictureInPictureMode();
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "enterPip failed", t);
+                }
+            });
+        }
+
+        /** Full media session update from the music engine or video player. */
+        @JavascriptInterface
+        public void updateMediaSessionFull(String payloadJson) {
+            try {
+                if (payloadJson == null || payloadJson.isEmpty()) return;
+                sendPlaybackFullIntent(new JSONObject(payloadJson));
+            } catch (Throwable t) {
+                Log.w(TAG, "updateMediaSessionFull failed", t);
+            }
+        }
+
+        /** Home-screen widgets: music and video state from the WebView. */
+        @JavascriptInterface
+        public void updateWidget(String payloadJson) {
+            try {
+                if (payloadJson == null || payloadJson.isEmpty()) return;
+                PlayoraWidgets.update(MainActivity.this, payloadJson);
+            } catch (Throwable t) {
+                Log.w(TAG, "updateWidget failed", t);
+            }
+        }
+    }
+
+    /** Find .srt/.vtt/.ass/.ssa files in the same folder as each video (best effort). */
+    private void attachSidecarSubtitles(JSONArray items, List<String> vols) {
+        try {
+            Map<String, List<JSONObject>> byFolder = new HashMap<>();
+            for (String vol : vols) {
+                Cursor c = null;
+                try {
+                    Uri filesUri = MediaStore.Files.getContentUri(vol);
+                    String[] proj = new String[]{ MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.DISPLAY_NAME, MediaStore.Files.FileColumns.DATA };
+                    String sel = "LOWER(" + MediaStore.Files.FileColumns.DISPLAY_NAME + ") LIKE ? OR LOWER(" + MediaStore.Files.FileColumns.DISPLAY_NAME + ") LIKE ? OR LOWER(" + MediaStore.Files.FileColumns.DISPLAY_NAME + ") LIKE ? OR LOWER(" + MediaStore.Files.FileColumns.DISPLAY_NAME + ") LIKE ?";
+                    c = getContentResolver().query(filesUri, proj, sel, new String[]{ "%.srt", "%.vtt", "%.ass", "%.ssa" }, null);
+                    if (c == null) continue;
+                    int idIdx = c.getColumnIndex(MediaStore.Files.FileColumns._ID);
+                    int nameIdx = c.getColumnIndex(MediaStore.Files.FileColumns.DISPLAY_NAME);
+                    int dataIdx = c.getColumnIndex(MediaStore.Files.FileColumns.DATA);
+                    while (c.moveToNext()) {
+                        String name = safeName(c, nameIdx);
+                        String path = safeName(c, dataIdx);
+                        if (name.isEmpty() || path.isEmpty()) continue;
+                        int slash = path.lastIndexOf('/');
+                        if (slash <= 0) continue;
+                        String folder = path.substring(0, slash);
+                        long id = safeLong(c, idIdx);
+                        JSONObject sub = new JSONObject();
+                        sub.put("name", name);
+                        sub.put("uri", ContentUris.withAppendedId(filesUri, id).toString());
+                        sub.put("url", mediaUrl(ContentUris.withAppendedId(filesUri, id).toString()));
+                        List<JSONObject> list = byFolder.get(folder);
+                        if (list == null) { list = new ArrayList<>(); byFolder.put(folder, list); }
+                        list.add(sub);
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "sidecar subtitle query failed on " + vol + ": " + t.getMessage());
+                } finally {
+                    try { if (c != null) c.close(); } catch (Throwable t) { }
+                }
+            }
+            if (byFolder.isEmpty()) return;
+            for (int i = 0; i < items.length(); i++) {
+                try {
+                    JSONObject v = items.getJSONObject(i);
+                    String path = v.optString("path", "");
+                    String fileName = v.optString("name", "");
+                    int slash = path.lastIndexOf('/');
+                    if (slash <= 0 || fileName.isEmpty()) continue;
+                    List<JSONObject> subs = byFolder.get(path.substring(0, slash));
+                    if (subs == null || subs.isEmpty()) continue;
+                    String base = fileName.contains(".") ? fileName.substring(0, fileName.lastIndexOf('.')).toLowerCase(Locale.US) : fileName.toLowerCase(Locale.US);
+                    JSONArray arr = new JSONArray();
+                    for (JSONObject sub : subs) {
+                        String sn = sub.optString("name", "").toLowerCase(Locale.US);
+                        String sb = sn.contains(".") ? sn.substring(0, sn.lastIndexOf('.')) : sn;
+                        if (sb.equals(base) || sb.startsWith(base + ".") || sb.startsWith(base + "_") || sb.startsWith(base + "-")) {
+                            arr.put(sub);
+                        }
+                    }
+                    if (arr.length() > 0) v.put("subtitles", arr);
+                } catch (Throwable t) { /* skip one item */ }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "sidecar subtitle attach failed: " + t.getMessage());
+        }
     }
 
     private String thumbnailDataUrl(String uriStr) {
@@ -1367,6 +1915,9 @@ public class MainActivity extends AppCompatActivity {
     protected void onDestroy() {
         Log.i(TAG, "onDestroy");
         stopMediaObserver();
+        try {
+            if (pipReceiverRegistered) { unregisterReceiver(pipReceiver); pipReceiverRegistered = false; }
+        } catch (Throwable t) { }
         if (current != null && current.get() == this) current = null;
         try { if (mediaSocket != null) mediaSocket.close(); } catch (Exception e) { }
         try { bgPool.shutdownNow(); } catch (Exception e) { }

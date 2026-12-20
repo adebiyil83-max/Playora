@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useStore } from '../store'
 import { formatTime } from '../utils/format'
+import Cover from './Cover'
 import { Zap, Play, Pause, SkipBack, SkipForward, Volume2, Timer, X, Heart } from 'lucide-react'
 
 /** PLAYORA Quick Control: a small floating panel that works on every page. */
@@ -36,7 +37,7 @@ export default function QuickControl() {
             <>
               <div className="row" style={{ gap: 10, marginBottom: 8 }}>
                 <div className="thumb" style={{ width: 40, height: 40, borderRadius: 8, overflow: 'hidden', background: 'var(--bg-hover)', display: 'grid', placeItems: 'center', flexShrink: 0 }}>
-                  {track.cover ? <img src={track.cover} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : '♪'}
+                  <Cover src={track.cover} alt="" />
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontWeight: 600, fontSize: 13, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{track.name}</div>

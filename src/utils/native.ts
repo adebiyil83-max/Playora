@@ -22,6 +22,8 @@ export interface NativeMediaItem {
   bucket?: string
   fromFilesTable?: boolean
   thumbnail?: string
+  /** Sidecar subtitle files (.srt/.ass/.ssa/.vtt) found next to the video. */
+  subtitles?: { name: string; uri?: string; url?: string }[]
 }
 
 export interface NativeScanDiagnostics {
@@ -95,6 +97,16 @@ export interface PlayoraNativeBridge {
   stopMediaSession?: () => void
   /** Android: save a PNG data URL to the gallery. Returns a message or null. */
   saveScreenshot?: (dataUrl: string, name: string) => Promise<string | null> | string | null
+  /** Android: HTTP request on a background thread. Returns JSON { status, body }. */
+  httpRequest?: (method: string, url: string, headersJson: string, body: string) => string
+  /** Android: extract embedded subtitle tracks (MKV/MP4/WebM) as cues. Answer goes to window.__playoraSubsResult. */
+  startExtractSubtitles?: (videoUrl: string, requestId: string) => void
+  /** Android: turn the system Picture-in-Picture window on or off for the current video. */
+  setPipEnabled?: (enabled: boolean, width: number, height: number) => void
+  /** Android: open the system Picture-in-Picture window now. */
+  enterPip?: () => void
+  /** Android: full media session (notification / lock screen / Bluetooth) update. */
+  updateMediaSessionFull?: (payloadJson: string) => void
 }
 
 export function getNative(): PlayoraNativeBridge | null {
@@ -331,6 +343,64 @@ export const nativePickTree = async (): Promise<{ name: string; uri: string } | 
 export const nativePickIosDocuments = async () => parseList(await call<string | NativeMediaItem[]>('pickIosDocuments'))
 export const nativeStreamUrl = (uri: string) => call<string>('getMediaStreamUrl', uri)
 export const nativeUpdateWidget = (payload: Record<string, unknown>) => call<void>('updateWidget', JSON.stringify(payload))
+
+export interface HttpResult {
+  status: number
+  body: string
+  error?: string
+}
+
+/** HTTP request that works in the Android WebView (no CORS) and falls back to fetch on the web. */
+export async function httpRequest(method: string, url: string, headers: Record<string, string> = {}, body?: string): Promise<HttpResult> {
+  const n = getNative()
+  if (n && typeof n.httpRequest === 'function') {
+    try {
+      const raw = await n.httpRequest(method, url, JSON.stringify(headers), body || '')
+      if (typeof raw === 'string' && raw) {
+        try {
+          const v = JSON.parse(raw)
+          if (v && typeof v === 'object') return { status: Number(v.status) || 0, body: typeof v.body === 'string' ? v.body : '', error: v.error }
+        } catch { /* fall through */ }
+      }
+      return { status: 0, body: '', error: 'No response from the native network bridge.' }
+    } catch (e: any) {
+      return { status: 0, body: '', error: e?.message || 'Request failed.' }
+    }
+  }
+  try {
+    const res = await fetch(url, { method, headers, body: body !== undefined ? body : undefined })
+    return { status: res.status, body: await res.text() }
+  } catch (e: any) {
+    return { status: 0, body: '', error: e?.message || 'Network request failed.' }
+  }
+}
+
+export async function httpGetText(url: string, headers: Record<string, string> = {}): Promise<string> {
+  const res = await httpRequest('GET', url, headers)
+  return res.status >= 200 && res.status < 300 ? res.body : ''
+}
+
+export function nativeSetPipEnabled(enabled: boolean, width = 16, height = 9): void {
+  const n = getNative()
+  if (n && typeof n.setPipEnabled === 'function') {
+    try { n.setPipEnabled(enabled, width, height) } catch { /* ignore */ }
+  }
+}
+
+export function nativeEnterPip(): boolean {
+  const n = getNative()
+  if (n && typeof n.enterPip === 'function') {
+    try { n.enterPip(); return true } catch { return false }
+  }
+  return false
+}
+
+export function nativeUpdateMediaSessionFull(payload: Record<string, unknown>): void {
+  const n = getNative()
+  if (n && typeof n.updateMediaSessionFull === 'function') {
+    try { n.updateMediaSessionFull(JSON.stringify(payload)) } catch { /* ignore */ }
+  }
+}
 export const nativeSetDrivingMode = (on: boolean) => call<void>('setDrivingMode', on)
 export const nativeCast = (payload: Record<string, unknown>) => call<void>('cast', JSON.stringify(payload))
 export const nativeScanNetwork = async (type: 'dlna' | 'upnp' | 'smb' | 'ftp' | 'chromecast') => {

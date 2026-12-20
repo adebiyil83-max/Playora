@@ -1,19 +1,21 @@
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useStore } from '../store'
 import {
-  Home, Music, Video, ListMusic, Settings, Search, FolderOpen, Sliders, Share2, AudioWaveform,
-  Sparkles, CalendarClock, Layers, Compass,
+  Home, Music, Video, ListMusic, LayoutGrid, Search, Sliders, Share2, AudioWaveform,
+  Sparkles, CalendarClock, Layers, Compass, Settings,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
+// The bottom bar holds the main destinations. "More" (utilities) is the old Settings slot;
+// Settings itself opens from the button in the top bar.
 const ITEMS: Record<string, { path: string; label: string; Icon: LucideIcon }> = {
   '/': { path: '/', label: 'Home', Icon: Home },
   '/music': { path: '/music', label: 'Music', Icon: Music },
   '/videos': { path: '/videos', label: 'Videos', Icon: Video },
   '/playlists': { path: '/playlists', label: 'Playlists', Icon: ListMusic },
+  '/more': { path: '/more', label: 'More', Icon: LayoutGrid },
   '/settings': { path: '/settings', label: 'Settings', Icon: Settings },
   '/search': { path: '/search', label: 'Search', Icon: Search },
-  '/files': { path: '/files', label: 'Files', Icon: FolderOpen },
   '/modes': { path: '/modes', label: 'Modes', Icon: Sliders },
   '/share': { path: '/share', label: 'Share', Icon: Share2 },
   '/studio': { path: '/studio', label: 'Studio', Icon: AudioWaveform },
@@ -23,7 +25,7 @@ const ITEMS: Record<string, { path: string; label: string; Icon: LucideIcon }> =
   '/music-discovery': { path: '/music-discovery', label: 'Discover', Icon: Compass },
 }
 
-const DEFAULT = ['/', '/music', '/videos', '/playlists', '/settings']
+const DEFAULT = ['/', '/music', '/videos', '/playlists', '/more']
 
 export default function BottomNav() {
   const loc = useLocation()

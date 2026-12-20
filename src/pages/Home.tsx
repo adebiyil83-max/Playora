@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { useStore, DASHBOARD_WIDGETS } from '../store'
 import { useNavigate } from 'react-router-dom'
 import { formatTime } from '../utils/format'
-import { Play, Music2, Video as VideoIcon, Plus, Car, Search, Archive, Wifi, Moon, Sparkles, Settings2, ArrowUp, ArrowDown, EyeOff, RotateCcw, ListMusic, X } from 'lucide-react'
+import { Play, Music2, Video as VideoIcon, Car, Search, Archive, Wifi, Moon, Sparkles, Settings2, ArrowUp, ArrowDown, EyeOff, RotateCcw, ListMusic, X, Plus } from 'lucide-react'
+import Cover from '../components/Cover'
 
 const WIDGET_LABELS: Record<string, string> = {
   quick: 'Quick actions',
@@ -67,7 +68,7 @@ export default function Home() {
       <div key={id} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 12, marginBottom: 24 }}>
         <QuickCard icon={<Music2 />} label="Music" count={tracks.length + ' tracks'} onClick={() => navigate('/music')} color="#7c3aed" />
         <QuickCard icon={<VideoIcon />} label="Videos" count={videos.length + ' videos'} onClick={() => navigate('/videos')} color="#3b82f6" />
-        <QuickCard icon={<Plus />} label="File Manager" count={tracks.length + videos.length > 0 ? tracks.length + videos.length + ' files found' : 'Scan device'} onClick={() => navigate('/files')} color="#22c55e" />
+        <QuickCard icon={<Settings2 />} label="Settings" count="Playback, subtitles, storage" onClick={() => navigate('/settings')} color="#22c55e" />
         <QuickCard icon={<Car />} label="Driving Mode" count="Large buttons + voice" onClick={() => navigate('/driving')} color="#f59e0b" />
       </div>
     )
@@ -76,7 +77,7 @@ export default function Home() {
         <div className="grid">
           {recentTracks.map(t => (
             <div key={t.id} className="card media-card" onClick={() => playTrack(t.id, recentTracks.map(x => x.id))}>
-              <div className="media-thumb">{t.cover ? <img src={t.cover} alt="" /> : <span>{t.name.charAt(0)}</span>}<div className="play-overlay"><Play size={28} color="white" /></div></div>
+              <div className="media-thumb"><Cover src={t.cover} alt={t.name + ' artwork'} /><div className="play-overlay"><Play size={28} color="white" /></div></div>
               <div className="media-info"><div className="media-title">{t.name}</div><div className="media-sub">{t.artist}</div></div>
             </div>
           ))}
@@ -111,7 +112,7 @@ export default function Home() {
         <div className="grid">
           {recentAdded.map(t => (
             <div key={t.id} className="card media-card" onClick={() => playTrack(t.id, recentAdded.map(x => x.id))}>
-              <div className="media-thumb">{t.cover ? <img src={t.cover} alt="" /> : <span>{t.name.charAt(0)}</span>}<div className="play-overlay"><Play size={28} color="white" /></div></div>
+              <div className="media-thumb"><Cover src={t.cover} alt={t.name + ' artwork'} /><div className="play-overlay"><Play size={28} color="white" /></div></div>
               <div className="media-info"><div className="media-title">{t.name}</div><div className="media-sub">{t.artist}</div></div>
             </div>
           ))}
@@ -123,7 +124,7 @@ export default function Home() {
         <div className="grid">
           {favTracks.map(t => (
             <div key={t.id} className="card media-card" onClick={() => playTrack(t.id, favTracks.map(x => x.id))}>
-              <div className="media-thumb">{t.cover ? <img src={t.cover} alt="" /> : <span>{t.name.charAt(0)}</span>}<div className="play-overlay"><Play size={28} color="white" /></div></div>
+              <div className="media-thumb"><Cover src={t.cover} alt={t.name + ' artwork'} /><div className="play-overlay"><Play size={28} color="white" /></div></div>
               <div className="media-info"><div className="media-title">{t.name}</div><div className="media-sub">{t.artist}</div></div>
             </div>
           ))}
@@ -170,7 +171,7 @@ export default function Home() {
       {currentTrack && !player.isPlaying && (
         <div className="card" style={{ marginBottom: 16, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', borderColor: 'var(--accent)' }}>
           <div className="thumb" style={{ width: 42, height: 42, borderRadius: 8, overflow: 'hidden', display: 'grid', placeItems: 'center', background: 'var(--bg-hover)' }}>
-            {currentTrack.cover ? <img src={currentTrack.cover} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : '♪'}
+            <Cover src={currentTrack.cover} alt="" />
           </div>
           <div style={{ flex: 1, minWidth: 140 }}>
             <div style={{ fontWeight: 600, fontSize: 14 }}>Continue where you stopped</div>

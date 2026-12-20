@@ -58,8 +58,25 @@ export function ensureMediaActionHandler() {
       try { playerHandler(action) } catch { /* ignore */ }
       return
     }
+    // A detached background video audio owns the session while it exists.
+    if (bg) {
+      handleAction(action)
+      return
+    }
+    const musicHandler = w.__playoraMusicAction
+    if (typeof musicHandler === 'function') {
+      try { musicHandler(action) } catch { /* ignore */ }
+      return
+    }
     handleAction(action)
   }
+}
+
+/** The music engine registers its action handler here (used when no video player is active). */
+export function setMusicActionHandler(fn: ((action: string) => void) | null) {
+  const w = window as any
+  if (fn) w.__playoraMusicAction = fn
+  else if (w.__playoraMusicAction) delete w.__playoraMusicAction
 }
 
 /** The mounted player page registers its own action handler here. */

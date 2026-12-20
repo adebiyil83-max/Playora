@@ -1,7 +1,9 @@
 import { useStore } from '../store'
-import { Play, Pause, SkipForward, SkipBack, Music2, ListMusic, Heart, Shuffle, Repeat, Repeat1, CircleSlash } from 'lucide-react'
+import { Play, Pause, SkipForward, SkipBack, ListMusic, Heart, Shuffle, Repeat, Repeat1, CircleSlash } from 'lucide-react'
+import Cover from './Cover'
+import type { PlayerTab } from './AudioPlayerFull'
 
-export default function PlayerBar({ onOpenFull }: { onOpenFull: () => void }) {
+export default function PlayerBar({ onOpenFull }: { onOpenFull: (tab?: PlayerTab) => void }) {
   const currentTrackId = useStore(s => s.player.currentTrackId)
   const isPlaying = useStore(s => s.player.isPlaying)
   const queueLen = useStore(s => s.player.queue.length)
@@ -33,7 +35,7 @@ export default function PlayerBar({ onOpenFull }: { onOpenFull: () => void }) {
       </button>
     )
     if (id === 'next') return <button key={id} className="btn-icon" onClick={next} aria-label="Next"><SkipForward size={20} /></button>
-    if (id === 'queue') return <button key={id} className="btn-icon" onClick={onOpenFull} aria-label="Open queue and player"><ListMusic size={18} /></button>
+    if (id === 'queue') return <button key={id} className="btn-icon" onClick={() => onOpenFull('queue')} aria-label="Open queue" title="Queue"><ListMusic size={18} /></button>
     if (id === 'favourite') return <button key={id} className="btn-icon" onClick={() => toggleFav(track.id)} style={{ color: track.favorite ? 'var(--danger)' : 'inherit' }} aria-label="Favourite"><Heart size={18} fill={track.favorite ? 'currentColor' : 'none'} /></button>
     if (id === 'shuffle') return <button key={id} className="btn-icon" onClick={toggleShuffle} style={{ color: shuffle ? 'var(--accent)' : 'inherit' }} aria-label="Shuffle"><Shuffle size={18} /></button>
     if (id === 'repeat') return <button key={id} className="btn-icon" onClick={cycleRepeat} style={{ color: repeat !== 'off' ? 'var(--accent)' : 'inherit' }} aria-label="Repeat">{repeat === 'one' ? <Repeat1 size={18} /> : <Repeat size={18} />}</button>
@@ -44,13 +46,13 @@ export default function PlayerBar({ onOpenFull }: { onOpenFull: () => void }) {
   return (
     <div className="player-bar">
       <div style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 2, background: strip, opacity: 0.9 }} />
-      <div className="row" style={{ cursor: 'pointer', flex: 1, minWidth: 0 }} onClick={onOpenFull}>
-        <div className="thumb" style={{ width: 44, height: 44, borderRadius: 8, background: 'var(--bg-card)', display: 'grid', placeItems: 'center', overflow: 'hidden', flexShrink: 0 }}>
-          {track.cover ? <img src={track.cover} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <Music2 size={20} />}
+      <div className="row" style={{ cursor: 'pointer', flex: 1, minWidth: 0 }} onClick={() => onOpenFull('player')} role="button" aria-label="Open full player">
+        <div className="thumb" style={{ width: 44, height: 44, borderRadius: 8, background: 'var(--bg-card)', overflow: 'hidden', flexShrink: 0 }}>
+          <Cover src={track.cover} alt="" />
         </div>
         <div className="col" style={{ minWidth: 0 }}>
           <div style={{ fontWeight: 600, fontSize: 14, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{track.name}</div>
-          <div style={{ fontSize: 12, color: 'var(--fg-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{track.artist}{queueLen > 1 ? ' · queue ' + queueLen : ''}</div>
+          <div style={{ fontSize: 12, color: 'var(--fg-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{track.artist}{queueLen > 1 ? ` · ${queueLen} in queue` : ''}</div>
         </div>
       </div>
       <div className="row" style={{ gap: 2, flexWrap: 'nowrap', overflowX: 'auto', maxWidth: '58%' }}>

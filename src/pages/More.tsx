@@ -1,7 +1,7 @@
 import { useNavigate } from 'react-router-dom'
 import {
   Music2, Video as VideoIcon, Sliders, Subtitles as SubIcon, Compass, Sparkles, Gauge, Bell,
-  Accessibility as AccIcon, Shield, Cpu, Layers, Home as HomeIcon, Users, Mic, FolderOpen,
+  Accessibility as AccIcon, Shield, Cpu, Layers, Home as HomeIcon, Users, Mic,
   Search, Car, Wifi, Archive, Moon, Headphones, PictureInPicture2, CalendarClock, AudioWaveform,
   Share2, Palette, Brain, ListMusic,
 } from 'lucide-react'
@@ -15,7 +15,6 @@ const modules = [
   { path: '/schedules', label: 'Playback Scheduling', icon: <CalendarClock size={20} /> },
   { path: '/personalise', label: 'Personalise', icon: <Palette size={20} /> },
   { path: '/music-discovery', label: 'Music Discovery', icon: <Compass size={20} /> },
-  { path: '/files', label: 'File Manager', icon: <FolderOpen size={20} /> },
   { path: '/search', label: 'Advanced Search', icon: <Search size={20} /> },
   { path: '/driving', label: 'Driving Mode', icon: <Car size={20} /> },
   { path: '/network', label: 'Network & Devices', icon: <Wifi size={20} /> },
@@ -36,7 +35,7 @@ const modules = [
   { path: '/accessibility', label: 'Accessibility', icon: <AccIcon size={20} /> },
   { path: '/security', label: 'Security & Privacy', icon: <Shield size={20} /> },
   { path: '/audiobooks', label: 'Audiobooks & Learning', icon: <Mic size={20} /> },
-  { path: '/lyrics', label: 'Lyrics Studio', icon: <Music2 size={20} /> },
+  { path: '/lyrics', label: 'Lyrics', icon: <Music2 size={20} /> },
   { path: '/smart-home', label: 'Smart Home', icon: <HomeIcon size={20} /> },
   { path: '/community', label: 'Community', icon: <Users size={20} /> },
   { path: '/exclusive', label: 'Exclusive Modules', icon: <Cpu size={20} /> },

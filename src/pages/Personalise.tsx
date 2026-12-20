@@ -6,8 +6,8 @@ import { Home, Navigation, SlidersHorizontal, Hand, Palette, Users, Check, Trash
 
 const NAV_OPTIONS = [
   { path: '/', label: 'Home' }, { path: '/music', label: 'Music' }, { path: '/videos', label: 'Videos' },
-  { path: '/playlists', label: 'Playlists' }, { path: '/settings', label: 'Settings' }, { path: '/search', label: 'Search' },
-  { path: '/files', label: 'File Manager' }, { path: '/modes', label: 'Modes' }, { path: '/share', label: 'Share' },
+  { path: '/playlists', label: 'Playlists' }, { path: '/more', label: 'More' }, { path: '/settings', label: 'Settings' },
+  { path: '/search', label: 'Search' }, { path: '/modes', label: 'Modes' }, { path: '/share', label: 'Share' },
   { path: '/studio', label: 'Studio' }, { path: '/intelligence', label: 'Intelligence' }, { path: '/schedules', label: 'Schedules' },
   { path: '/organiser', label: 'Organiser' }, { path: '/music-discovery', label: 'Discovery' },
 ]

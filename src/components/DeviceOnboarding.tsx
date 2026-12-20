@@ -83,7 +83,7 @@ export default function DeviceOnboarding() {
           type="file"
           multiple
           hidden
-          accept="audio/*,video/*,.srt,.vtt"
+          accept="audio/*,video/*,.srt,.vtt,.ass,.ssa"
           onChange={e => { if (addSessionRoot(e.target.files || [])) close(); e.target.value = '' }}
         />
       </div>

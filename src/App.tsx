@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Routes, Route, useNavigate } from 'react-router-dom'
+import { Routes, Route, useNavigate, Navigate } from 'react-router-dom'
 import { useStore } from './store'
 import BottomNav from './components/BottomNav'
 import PlayerBar from './components/PlayerBar'
@@ -8,7 +8,8 @@ import Music from './pages/Music'
 import Videos from './pages/Videos'
 import Playlists from './pages/Playlists'
 import Settings from './pages/Settings'
-import AudioPlayerFull from './components/AudioPlayerFull'
+import AudioPlayerFull, { type PlayerTab } from './components/AudioPlayerFull'
+import ArtworkEnricher from './components/ArtworkEnricher'
 import AudioEngine from './components/AudioEngine'
 import VideoPlayerPage from './pages/VideoPlayerPage'
 import More from './pages/More'
@@ -29,7 +30,6 @@ import SmartHome from './pages/SmartHome'
 import Community from './pages/Community'
 import Exclusive from './pages/Exclusive'
 import Status from './pages/Status'
-import FileManager from './pages/FileManager'
 import Search from './pages/Search'
 import Backup from './pages/Backup'
 import Network from './pages/Network'
@@ -56,7 +56,7 @@ import { ensureDefaultProfile } from './utils/userProfiles'
 
 export default function App() {
   const settings = useStore(s => s.settings)
-  const [showFullPlayer, setShowFullPlayer] = useState(false)
+  const [fullPlayerTab, setFullPlayerTab] = useState<PlayerTab | null>(null)
 
   useEffect(() => {
     // make sure a user profile exists for the multi-profile feature (does not change data)
@@ -108,7 +108,6 @@ export default function App() {
       <Route path="/community" element={<Community />} />
       <Route path="/exclusive" element={<Exclusive />} />
       <Route path="/status" element={<Status />} />
-      <Route path="/files" element={<FileManager />} />
       <Route path="/search" element={<Search />} />
       <Route path="/backup" element={<Backup />} />
       <Route path="/network" element={<Network />} />
@@ -143,18 +142,20 @@ export default function App() {
                 <Route path="/playlists" element={<Playlists />} />
                 <Route path="/settings" element={<Settings />} />
                 {routes}
+                <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
             </div>
             <AudioEngine />
+            <ArtworkEnricher />
             <DeviceScanner />
             <DeviceOnboarding />
             <MediaAutoScanner />
             <QuickControl />
             <Scheduler />
             <FloatingVideo />
-            <PlayerBar onOpenFull={() => setShowFullPlayer(true)} />
+            <PlayerBar onOpenFull={(tab) => setFullPlayerTab(tab || 'player')} />
             <BottomNav />
-            {showFullPlayer && <AudioPlayerFull onClose={() => setShowFullPlayer(false)} />}</>
+            {fullPlayerTab && <AudioPlayerFull initialTab={fullPlayerTab} onClose={() => setFullPlayerTab(null)} />}</>
         } />
       </Routes>
     </div>
@@ -182,7 +183,10 @@ function TopBar() {
           onKeyDown={e => { if (e.key === 'Enter') go() }}
         />
       </div>
-      <button className="btn btn-ghost" onClick={() => navigate('/more')} style={{ padding: '6px 10px' }}>More</button>
+      <button className="btn btn-ghost" onClick={() => navigate('/settings')} style={{ padding: '6px 10px', display: 'inline-flex', alignItems: 'center', gap: 5 }} aria-label="Open Settings" title="Settings">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        Settings
+      </button>
     </div>
   )
 }

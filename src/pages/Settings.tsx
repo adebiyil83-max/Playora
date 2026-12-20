@@ -1,9 +1,11 @@
-import { useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useRef, useState, useSyncExternalStore } from 'react'
 import { useStore } from '../store'
-import { Trash2, Moon, Sun, Contrast, FolderOpen, HardDrive, RefreshCw, Plus, X } from 'lucide-react'
+import { Trash2, Moon, Sun, Contrast, FolderOpen, HardDrive, RefreshCw, Plus, X, Captions, KeyRound, Palette } from 'lucide-react'
 import { addFolderRootInteractive, addSessionRoot, grantRoot, removeRoot, rescanAll, supportsDirPicker } from '../utils/device'
-import { importNativeMedia, nativeMediaSupported } from '../utils/nativeMedia'
+import {
+  describeDiagnostics, getNativeScanState, importNativeMedia, nativeMediaSupported, nativeOpenSettings,
+  subscribeNativeScan,
+} from '../utils/nativeMedia'
 import { isNative, nativePlatform } from '../utils/native'
 
 export default function Settings() {
@@ -12,7 +14,7 @@ export default function Settings() {
   const tracks = useStore(s => s.tracks)
   const videos = useStore(s => s.videos)
   const roots = useStore(s => s.deviceRoots)
-  const navigate = useNavigate()
+  const scanState = useSyncExternalStore(subscribeNativeScan, getNativeScanState, getNativeScanState)
   const clearTracks = () => useStore.setState({ tracks: [] })
   const clearVideos = () => useStore.setState({ videos: [] })
   const [devBusy, setDevBusy] = useState(false)
@@ -39,7 +41,7 @@ export default function Settings() {
 
   const addRoot = (kind: 'folder' | 'sd') => devRun(async () => { await addFolderRootInteractive(kind); return 'Folder added and scanned.' })
   const rescan = () => devRun(async () => { await rescanAll(false); return 'Library refreshed.' })
-  const nativeScan = () => devRun(async () => await importNativeMedia('all'))
+  const nativeScan = () => devRun(async () => await importNativeMedia('all', { userInitiated: true }))
   const grant = (id: string) => devRun(async () => { const ok = await grantRoot(id); return ok ? 'Access granted and folder scanned.' : 'Access was not granted.' })
   const dropRoot = (id: string, name: string) => {
     if (!window.confirm(`Remove "${name}" from PLAYORA?\n\nThis removes its files from the PLAYORA library. Files on your device are NOT deleted.`)) return
@@ -57,27 +59,6 @@ export default function Settings() {
       <div>{children}</div>
     </div>
   )
-
-  const modules = [
-    { label: 'PLAYORA Organiser', path: '/organiser' },
-    { label: 'PLAYORA Share', path: '/share' },
-    { label: 'PLAYORA Studio', path: '/studio' },
-    { label: 'PLAYORA Modes', path: '/modes' },
-    { label: 'PLAYORA Intelligence', path: '/intelligence' },
-    { label: 'Playback Scheduling', path: '/schedules' },
-    { label: 'Music Discovery', path: '/music-discovery' },
-    { label: 'Personalise (navigation, controls, gestures, profiles)', path: '/personalise' },
-    { label: 'Advanced Search', path: '/search' },
-    { label: 'Driving Mode', path: '/driving' },
-    { label: 'Network & Devices', path: '/network' },
-    { label: 'Backup & Recovery', path: '/backup' },
-    { label: 'Exclusive Modules (Sleep, SoundCheck, Mini, Memories, Quick Control, Organiser, Share, Studio, Modes, Intelligence)', path: '/exclusive' },
-    { label: 'More modules', path: '/more' },
-    { label: 'Accessibility', path: '/accessibility' },
-    { label: 'Performance', path: '/performance' },
-    { label: 'Security & Privacy', path: '/security' },
-    { label: 'Implementation Status', path: '/status' },
-  ]
 
   return (
     <div className="fade-in">
@@ -171,6 +152,9 @@ export default function Settings() {
         <Row label="Quick Control floating button">
           <button className={'toggle' + (settings.quickControl ? ' on' : '')} onClick={() => setSettings({ quickControl: !settings.quickControl })} aria-label="Quick Control" />
         </Row>
+        <Row label="Lyrics lookup">
+          <span style={{ fontSize: 12, color: 'var(--fg-muted)', textAlign: 'right', maxWidth: 220 }}>LRCLIB (free, no key). Lyrics open from the player and the More → Lyrics page.</span>
+        </Row>
         <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
           <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>Playback profiles</div>
           <div style={{ fontSize: 12, color: 'var(--fg-muted)', marginBottom: 8 }}>A profile stores the current speed, EQ preset, bass boost, volume and headphone profile. Apply it later with one tap.</div>
@@ -194,6 +178,72 @@ export default function Settings() {
           )}
         </div>
         <div style={{ fontSize: 11, color: 'var(--fg-muted)', marginTop: 8 }}>Headset buttons and lock-screen controls use the browser Media Session API. Bluetooth output uses your device audio settings. Dashboard layout is on the Home page (Customise dashboard).</div>
+      </div>
+
+      <div className="card" style={{ marginBottom: 16 }}>
+        <h3 style={{ marginBottom: 8 }}><Captions size={16} style={{ verticalAlign: 'middle' }} /> Subtitles &amp; lyrics</h3>
+        <Row label="Subtitle text size">
+          <div className="row" style={{ gap: 6 }}>
+            <input className="range" type="range" min={12} max={34} step={1} value={settings.subtitlePrefs.fontSize} onChange={e => setSettings({ subtitlePrefs: { ...settings.subtitlePrefs, fontSize: +e.target.value } })} style={{ width: 130 }} aria-label="Subtitle text size" />
+            <span style={{ fontSize: 12, width: 34 }}>{settings.subtitlePrefs.fontSize}px</span>
+          </div>
+        </Row>
+        <Row label="Subtitle colour">
+          <div className="row" style={{ gap: 6 }}>
+            <input type="color" value={settings.subtitlePrefs.color || '#ffffff'} onChange={e => setSettings({ subtitlePrefs: { ...settings.subtitlePrefs, color: e.target.value } })} aria-label="Subtitle colour" />
+            {(['#ffffff', '#ffe066', '#7df9ff', '#ffb3c1'] as const).map(c => (
+              <button key={c} onClick={() => setSettings({ subtitlePrefs: { ...settings.subtitlePrefs, color: c } })} aria-label={'Subtitle colour ' + c} style={{ width: 22, height: 22, borderRadius: '50%', background: c, border: (settings.subtitlePrefs.color || '#ffffff') === c ? '2px solid var(--accent)' : '2px solid var(--border)' }} />
+            ))}
+          </div>
+        </Row>
+        <Row label="Subtitle position">
+          <div className="row" style={{ gap: 6 }}>
+            {(['bottom', 'center', 'top'] as const).map(p => (
+              <button key={p} className={'chip' + (settings.subtitlePrefs.position === p ? ' active' : '')} onClick={() => setSettings({ subtitlePrefs: { ...settings.subtitlePrefs, position: p } })} style={{ textTransform: 'capitalize' }}>{p}</button>
+            ))}
+          </div>
+        </Row>
+        <Row label="Subtitle background">
+          <button className={'toggle' + (settings.subtitlePrefs.background ? ' on' : '')} onClick={() => setSettings({ subtitlePrefs: { ...settings.subtitlePrefs, background: !settings.subtitlePrefs.background } })} aria-label="Subtitle background" />
+        </Row>
+        <Row label="Subtitle sync">
+          <div className="row" style={{ gap: 6 }}>
+            <button className="btn btn-ghost" style={{ padding: '5px 9px' }} onClick={() => setSettings({ subtitleOffset: Math.round(((settings.subtitleOffset || 0) - 0.5) * 10) / 10 })}>-0.5s</button>
+            <span style={{ fontSize: 12, minWidth: 46, textAlign: 'center' }}>{((settings.subtitleOffset || 0) >= 0 ? '+' : '') + (settings.subtitleOffset || 0).toFixed(1)}s</span>
+            <button className="btn btn-ghost" style={{ padding: '5px 9px' }} onClick={() => setSettings({ subtitleOffset: Math.round(((settings.subtitleOffset || 0) + 0.5) * 10) / 10 })}>+0.5s</button>
+            <button className="btn btn-ghost" style={{ padding: '5px 9px' }} onClick={() => setSettings({ subtitleOffset: 0 })}>Reset</button>
+          </div>
+        </Row>
+        <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+          <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 4 }}><KeyRound size={13} style={{ verticalAlign: 'middle' }} /> Online subtitle search (OpenSubtitles.com)</div>
+          <div style={{ fontSize: 11, color: 'var(--fg-muted)', lineHeight: 1.5, marginBottom: 8 }}>
+            PLAYORA uses the official OpenSubtitles REST API. OpenSubtitles needs a free API key (consumer key). Create a free account at opensubtitles.com, open your profile → API consumers, and copy the API key here. Search is free; some downloads may need your OpenSubtitles username and password below. The key is stored only on this device.
+          </div>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <input className="input" type="password" style={{ maxWidth: 260 }} placeholder="OpenSubtitles API key" value={settings.opensubtitlesApiKey || ''} onChange={e => setSettings({ opensubtitlesApiKey: e.target.value.trim() })} aria-label="OpenSubtitles API key" autoComplete="off" />
+            <input className="input" style={{ maxWidth: 160 }} placeholder="Username (optional)" value={settings.opensubtitlesUsername || ''} onChange={e => setSettings({ opensubtitlesUsername: e.target.value.trim() })} aria-label="OpenSubtitles username" autoComplete="off" />
+            <input className="input" type="password" style={{ maxWidth: 160 }} placeholder="Password (optional)" value={settings.opensubtitlesPassword || ''} onChange={e => setSettings({ opensubtitlesPassword: e.target.value })} aria-label="OpenSubtitles password" autoComplete="off" />
+          </div>
+          <div className="row" style={{ gap: 8, marginTop: 8 }}>
+            <label style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Default search language</label>
+            <select className="select" style={{ width: 130 }} value={settings.subtitleSearchLanguage || 'en'} onChange={e => setSettings({ subtitleSearchLanguage: e.target.value })} aria-label="Default subtitle search language">
+              <option value="en">English</option><option value="fr">French</option><option value="es">Spanish</option><option value="de">German</option>
+              <option value="pt">Portuguese</option><option value="it">Italian</option><option value="ar">Arabic</option><option value="hi">Hindi</option>
+              <option value="ru">Russian</option><option value="zh">Chinese</option><option value="ja">Japanese</option><option value="ko">Korean</option>
+              <option value="nl">Dutch</option><option value="tr">Turkish</option><option value="pl">Polish</option><option value="sv">Swedish</option>
+            </select>
+          </div>
+        </div>
+        <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)', fontSize: 11, color: 'var(--fg-muted)', lineHeight: 1.6 }}>
+          Subtitle style, position and sync can also be changed inside the video player (CC and Sub Sync). Embedded subtitles are detected automatically from MKV, MP4 and WebM files on Android. Lyrics come from LRCLIB (free, no key).
+        </div>
+      </div>
+
+      <div className="card" style={{ marginBottom: 16 }}>
+        <h3 style={{ marginBottom: 8 }}><Palette size={16} style={{ verticalAlign: 'middle' }} /> Home-screen widgets</h3>
+        <div style={{ fontSize: 12, color: 'var(--fg-muted)', lineHeight: 1.6 }}>
+          PLAYORA has real Android home-screen widgets: PLAYORA Music (compact and expanded sizes) and PLAYORA Video. Long-press an empty place on your phone home screen → Widgets → PLAYORA → drag the widget out. The widgets show the current song or video, artwork, progress and working Previous, Play/Pause and Next buttons.
+        </div>
       </div>
 
       <div className="card" style={{ marginBottom: 16 }}>
@@ -256,7 +306,7 @@ export default function Settings() {
             )}
           </div>
           <input ref={folderRef} type="file" multiple style={{ position: 'absolute', opacity: 0, width: 0, height: 0, pointerEvents: 'none' }} {...({ webkitdirectory: '', directory: '' } as any)} onChange={e => { const f = e.target.files; if (f?.length && addSessionRoot(f)) setDevMsg('Folder added for this session.'); e.target.value = '' }} />
-          <input ref={filesRef} type="file" multiple style={{ position: 'absolute', opacity: 0, width: 0, height: 0, pointerEvents: 'none' }} accept="audio/*,video/*,.srt,.vtt" onChange={e => { const f = e.target.files; if (f?.length && addSessionRoot(f, { name: 'Selected files' })) setDevMsg('Files added for this session.'); e.target.value = '' }} />
+          <input ref={filesRef} type="file" multiple style={{ position: 'absolute', opacity: 0, width: 0, height: 0, pointerEvents: 'none' }} accept="audio/*,video/*,.srt,.vtt,.ass,.ssa" onChange={e => { const f = e.target.files; if (f?.length && addSessionRoot(f, { name: 'Selected files' })) setDevMsg('Files added for this session.'); e.target.value = '' }} />
         </Row>
         {roots.length > 0 && (
           <div style={{ marginTop: 8, display: 'grid', gap: 6 }}>
@@ -304,26 +354,35 @@ export default function Settings() {
             </div>
           </div>
         )}
+        {nativeMediaSupported() && (
+          <details style={{ marginTop: 12 }}>
+            <summary style={{ cursor: 'pointer', fontSize: 13, fontWeight: 600 }}>Advanced diagnostics (background scanning)</summary>
+            <div style={{ marginTop: 8, fontSize: 12, color: 'var(--fg-muted)', lineHeight: 1.6 }}>
+              <div><strong>Phase:</strong> {scanState.phase}</div>
+              {scanState.message && <div><strong>Last message:</strong> {scanState.message}</div>}
+              <div><strong>Found:</strong> {scanState.found.video} videos, {scanState.found.audio} music files</div>
+              <div><strong>New in last scan:</strong> {scanState.added.video} videos, {scanState.added.audio} music files</div>
+              {scanState.progress.total > 0 && <div><strong>Thumbnails:</strong> {scanState.progress.done} / {scanState.progress.total}</div>}
+              {scanState.detail && <div><strong>Details:</strong> {scanState.detail}</div>}
+              {describeDiagnostics(scanState.diagnostics) && <div><strong>Device:</strong> {describeDiagnostics(scanState.diagnostics)}</div>}
+              <div style={{ marginTop: 6 }}>Scanning runs silently in the background using Android MediaStore change notifications. Music and Videos pages do not show scan messages.</div>
+              {scanState.permissionDenied && (
+                <button className="btn btn-primary" style={{ marginTop: 8, padding: '7px 12px', fontSize: 12 }} onClick={() => { void nativeOpenSettings() }}>Open Android settings</button>
+              )}
+            </div>
+          </details>
+        )}
         <div style={{ fontSize: 11, color: 'var(--fg-muted)', marginTop: 10 }}>
-          PLAYORA reads only folders you choose. It never opens private app folders. In Chrome and Edge, folder access is remembered between visits. Other browsers let you pick a folder for the current session.
+          PLAYORA reads only the media and folders you allow. It never opens private app folders. In Chrome and Edge, folder access is remembered between visits. Other browsers let you pick a folder for the current session.
         </div>
-      </div>
-
-      <div className="card" style={{ marginBottom: 16 }}>
-        <h3 style={{ marginBottom: 8 }}>Modules</h3>
-        {modules.map(m => (
-          <div key={m.path} className="list-row" onClick={() => navigate(m.path)} style={{ cursor: 'pointer' }}>
-            <div style={{ flex: 1, fontSize: 13 }}>{m.label}</div>
-          </div>
-        ))}
       </div>
 
       <div className="card">
         <h3 style={{ marginBottom: 8 }}>About</h3>
         <Row label="App"><span>PLAYORA</span></Row>
         <Row label="Tagline"><span>Music. Videos. Your World.</span></Row>
-        <Row label="Version"><span>4.0.0</span></Row>
-        <Row label="Platform"><span>Web (responsive)</span></Row>
+        <Row label="Version"><span>4.2.0</span></Row>
+        <Row label="Platform"><span>Android app (WebView) and web</span></Row>
       </div>
     </div>
   )

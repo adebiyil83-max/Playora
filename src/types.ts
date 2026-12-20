@@ -52,6 +52,7 @@ export interface VideoItem {
   height?: number
   subtitleName?: string
   availableSubtitles?: { name: string; url: string }[]
+  /** True when sidecar subtitle detection ran for this video (native or folder scan). */
   watched?: boolean
   tags?: string[]
   fingerprint?: string
@@ -247,8 +248,15 @@ export interface AppSettings {
   playerControls: string[]
   gestures: { swipeSeek: boolean; doubleTapPlay: boolean; longPressFav: boolean }
   videoColour: { brightness: number; contrast: number; saturation: number; hue: number }
-  subtitlePrefs: { fontSize: number; position: 'bottom' | 'top' | 'center'; background: boolean }
+  subtitlePrefs: { fontSize: number; position: 'bottom' | 'top' | 'center'; background: boolean; color: string }
   videoAudioOffsetMs: number
+  /** OpenSubtitles.com REST API key (from a free account). Used inside the video player. */
+  opensubtitlesApiKey: string
+  /** Optional OpenSubtitles account. Some downloads require a logged-in account. */
+  opensubtitlesUsername: string
+  opensubtitlesPassword: string
+  /** Preferred subtitle search language (ISO 639-1, for example en). */
+  subtitleSearchLanguage: string
 }
 
 export interface PlayerState {

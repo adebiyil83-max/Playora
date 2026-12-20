@@ -1,15 +1,13 @@
-import { useRef, useState, useMemo, useSyncExternalStore } from 'react'
+import { useRef, useState, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useStore } from '../store'
 import { formatTime } from '../utils/format'
 import { addSessionRoot } from '../utils/device'
-import {
-  nativeMediaSupported, getNativeScanState, subscribeNativeScan, nativeOpenSettings,
-} from '../utils/nativeMedia'
+import { nativeMediaSupported } from '../utils/nativeMedia'
 import { buildSeries, episodeLabel, isMovie, nextEpisode, seriesInfoOf } from '../utils/videoOrg'
 import type { VideoItem } from '../types'
 import {
-  Play, Heart, Trash2, Upload, Search, Video as VideoIcon, FolderOpen, ArrowLeft, RefreshCw,
+  Play, Heart, Trash2, Upload, Search, Video as VideoIcon, FolderOpen, ArrowLeft,
   CheckCircle2, Circle, Clock, ListVideo, Tv, Layers,
 } from 'lucide-react'
 
@@ -57,8 +55,6 @@ export default function Videos() {
   const [statusF, setStatusF] = useState<'all' | 'unwatched' | 'watched' | 'progress'>('all')
   const [sort, setSort] = useState<'name' | 'date' | 'duration' | 'size'>('name')
   const [toAdd, setToAdd] = useState('')
-  const scanState = useSyncExternalStore(subscribeNativeScan, getNativeScanState, getNativeScanState)
-  const scanningProgress = scanState.phase === 'requesting' || scanState.phase === 'scanning' || scanState.phase === 'enriching'
 
   const inWatchlist = (id: string) => watchlist.some(w => w.videoId === id)
 
@@ -129,52 +125,12 @@ export default function Videos() {
     <div className="fade-in">
       <div className="section-header" style={{ flexWrap: 'wrap', gap: 8 }}>
         <h2 className="section-title" style={{ marginRight: 'auto' }}>Video Library</h2>
-        <button className="btn btn-ghost" onClick={() => navigate('/files')} title="Open File Manager and scan device folders">
-          <FolderOpen size={16} /> File Manager
-        </button>
         <button className="btn btn-primary" onClick={() => fileRef.current?.click()}>
           <Upload size={16} /> Add videos
         </button>
         <input ref={fileRef} type="file" multiple accept="video/*,.srt,.vtt" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => { pickFiles(e.target.files); e.target.value = '' }} />
       </div>
 
-      {nativeMediaSupported() && (scanningProgress || scanState.message) && (
-        <div className="card" style={{ padding: 12, marginBottom: 12, borderColor: scanState.phase === 'error' || (scanState.phase === 'done' && !scanState.ok) ? 'var(--danger)' : 'var(--accent)' }}>
-          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-            <RefreshCw size={14} className={scanningProgress ? 'spin' : undefined} style={{ color: scanState.phase === 'error' || (scanState.phase === 'done' && !scanState.ok) ? 'var(--danger)' : 'var(--accent)' }} />
-            <strong style={{ fontSize: 13, color: '#fff' }}>
-              {scanningProgress ? scanState.message : scanState.phase === 'error' || !scanState.ok ? 'Video scan: needs attention' : 'Video scan complete'}
-            </strong>
-            {!scanningProgress && scanState.message && (
-              <span style={{ fontSize: 12, color: scanState.ok ? 'var(--success)' : 'var(--danger)' }}>{scanState.message}</span>
-            )}
-            {scanningProgress && (
-              <span style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
-                {scanState.progress.total > 0 ? `${scanState.progress.done} / ${scanState.progress.total} thumbnails · ` : ''}
-                {scanState.found.video} video{scanState.found.video === 1 ? '' : 's'} found
-              </span>
-            )}
-          </div>
-          {scanningProgress && scanState.phase !== 'enriching' && (
-            <div style={{ height: 4, borderRadius: 4, background: 'var(--bg-hover)', marginTop: 8, overflow: 'hidden' }}>
-              <div style={{ width: '35%', height: '100%', background: 'var(--accent)', animation: 'scanSlide 1.1s ease-in-out infinite' }} />
-            </div>
-          )}
-          {scanningProgress && scanState.phase === 'enriching' && scanState.progress.total > 0 && (
-            <div style={{ height: 4, borderRadius: 4, background: 'var(--bg-hover)', marginTop: 8, overflow: 'hidden' }}>
-              <div style={{ width: Math.round((scanState.progress.done / scanState.progress.total) * 100) + '%', height: '100%', background: 'var(--accent)', transition: 'width .2s' }} />
-            </div>
-          )}
-          {!scanningProgress && scanState.detail && (
-            <div style={{ fontSize: 11, color: 'var(--fg-muted)', marginTop: 6, lineHeight: 1.5 }}>Diagnostics: {scanState.detail}</div>
-          )}
-          {!scanningProgress && scanState.permissionDenied && (
-            <button className="btn btn-primary" style={{ marginTop: 8, padding: '7px 12px', fontSize: 12 }} onClick={() => { void nativeOpenSettings() }}>
-              Open Android settings
-            </button>
-          )}
-        </div>
-      )}
       <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
         {VIEWS.map(v => (
           <button key={v.id} className={'chip' + (view === v.id ? ' active' : '')} onClick={() => { setView(v.id); setDrill(null) }}>{v.label}</button>
@@ -215,8 +171,8 @@ export default function Videos() {
           {nativeMediaSupported()
             ? 'No videos in the library yet. PLAYORA scans the phone once after install and keeps the library updated automatically. If your videos are on an SD card, make sure Android Photos and videos permission is allowed. To scan again, open Settings → Device storage & files → Refresh media library.'
             : roots.length === 0
-              ? 'No videos found yet. Open the File Manager and add your Movies or DCIM folder (or an SD card folder). PLAYORA scans it automatically.'
-              : 'Folders are connected but no videos are in the library yet. Press Rescan in the File Manager.'}
+              ? 'No videos found yet. Use "Add videos" to pick files or a folder, or connect a folder in Settings → Device storage & files.'
+              : 'Folders are connected but no videos are in the library yet. Use Refresh media library in Settings → Device storage & files.'}
         </div>
       )}
 
@@ -285,7 +241,7 @@ export default function Videos() {
           )
         ) : (
           folders.length === 0 ? (
-            <div className="empty"><h3>No folders yet</h3><p>Add videos or connect a device folder in the File Manager.</p></div>
+            <div className="empty"><h3>No folders yet</h3><p>Add videos or connect a device folder in Settings → Device storage & files.</p></div>
           ) : (
             <div className="grid">
               {folders.map(g => (
@@ -392,8 +348,7 @@ export default function Videos() {
           </p>
           {videos.length === 0 && (
             <div className="row" style={{ gap: 8, justifyContent: 'center', marginTop: 10 }}>
-              <button className="btn btn-primary" onClick={() => navigate('/files')}><RefreshCw size={15} /> Open File Manager</button>
-              <button className="btn btn-ghost" onClick={() => fileRef.current?.click()}><Upload size={15} /> Add videos</button>
+              <button className="btn btn-primary" onClick={() => fileRef.current?.click()}><Upload size={15} /> Add videos</button>
             </div>
           )}
         </div>

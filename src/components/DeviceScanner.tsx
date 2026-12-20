@@ -28,8 +28,9 @@ export default function DeviceScanner() {
       if (document.visibilityState !== 'visible') return
       const s = useStore.getState()
       if (!s.settings.autoScan || !hasFolderRoots()) return
+      // Quiet background refresh for browser folders (Android MediaStore uses MediaAutoScanner).
       void rescanAll(false)
-    }, 25000)
+    }, 120000)
     return () => {
       stopped = true
       document.removeEventListener('visibilitychange', onForeground)

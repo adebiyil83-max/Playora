@@ -1,11 +1,11 @@
 import { useRef, useState, useMemo } from 'react'
-import { useNavigate } from 'react-router-dom'
 import { useStore } from '../store'
 import { formatTime, formatBytes } from '../utils/format'
 import { addSessionRoot } from '../utils/device'
 import { nativeMediaSupported } from '../utils/nativeMedia'
 import type { Track } from '../types'
-import { Heart, Trash2, Upload, Search, Music2, FolderOpen, ArrowLeft, Disc3, User, RefreshCw, Play, Shuffle, ListPlus, AudioLines } from 'lucide-react'
+import Cover from '../components/Cover'
+import { Heart, Trash2, Upload, Search, FolderOpen, ArrowLeft, User, Play, Shuffle, ListPlus, AudioLines } from 'lucide-react'
 
 const VIEWS = [
   { id: 'songs', label: 'All Songs' },
@@ -38,7 +38,6 @@ export default function Music() {
   const addToQueue = useStore(s => s.addToQueue)
   const removeTrack = useStore(s => s.removeTrack)
   const toggleFav = useStore(s => s.toggleFavoriteTrack)
-  const navigate = useNavigate()
   const fileRef = useRef<HTMLInputElement>(null)
   const [q, setQ] = useState('')
   const [sort, setSort] = useState('name')
@@ -109,9 +108,6 @@ export default function Music() {
     <div className="fade-in">
       <div className="section-header" style={{ flexWrap: 'wrap', gap: 8 }}>
         <h2 className="section-title" style={{ marginRight: 'auto' }}>Music Library</h2>
-        <button className="btn btn-ghost" onClick={() => navigate('/files')} title="Open File Manager and scan device folders">
-          <FolderOpen size={16} /> File Manager
-        </button>
         <button className="btn btn-primary" onClick={() => fileRef.current?.click()}>
           <Upload size={16} /> Add music
         </button>
@@ -145,8 +141,8 @@ export default function Music() {
           {nativeMediaSupported()
             ? 'No music in the library yet. PLAYORA scans the phone once after install and keeps the library updated automatically. If your music is on an SD card, make sure Android Music and audio permission is allowed.'
             : roots.length === 0
-              ? 'No music found yet. Open the File Manager and add your Music folder (or SD card folder). PLAYORA scans it automatically.'
-              : 'Folders are connected but no music is in the library yet. Press Rescan in the File Manager.'}
+              ? 'No music found yet. Use "Add music" to pick songs or a folder, or connect a folder in Settings → Device storage & files.'
+              : 'Folders are connected but no music is in the library yet. Use Refresh media library in Settings → Device storage & files.'}
         </div>
       )}
 
@@ -168,14 +164,14 @@ export default function Music() {
         groups.length === 0 ? (
           <div className="empty">
             <h3>No {groupLabel.toLowerCase()}s yet</h3>
-            <p>Add music or connect a device folder in the File Manager.</p>
+            <p>Add music or connect a device folder in Settings → Device storage & files.</p>
           </div>
         ) : (
           <div className="grid">
             {groups.map(g => (
               <div key={g.key} className="card media-card" onClick={() => setDrill(g.key)}>
                 <div className="media-thumb" style={{ position: 'relative' }}>
-                  {g.cover ? <img src={g.cover} alt="" /> : view === 'artists' ? <User size={28} color="var(--fg-muted)" /> : view === 'folders' ? <FolderOpen size={28} color="var(--fg-muted)" /> : view === 'genres' ? <AudioLines size={28} color="var(--fg-muted)" /> : <Disc3 size={28} color="var(--fg-muted)" />}
+                  {g.cover ? <Cover src={g.cover} alt={g.key} /> : view === 'albums' ? <Cover src={null} alt={g.key} /> : view === 'artists' ? <User size={30} color="#e9d5ff" /> : view === 'folders' ? <FolderOpen size={30} color="#e9d5ff" /> : <AudioLines size={30} color="#e9d5ff" />}
                   <button
                     className="btn-icon"
                     aria-label={'Play ' + g.key}
@@ -199,13 +195,12 @@ export default function Music() {
           <h3>{tracks.length === 0 ? 'No music yet' : 'Nothing here'}</h3>
           <p>
             {tracks.length === 0
-              ? 'Add your device Music folder to scan it automatically, or pick files with "Add music".'
+              ? 'Add songs with "Add music", or let PLAYORA scan your device automatically.'
               : 'No tracks match this view or search.'}
           </p>
           {tracks.length === 0 && (
             <div className="row" style={{ gap: 8, justifyContent: 'center', marginTop: 10 }}>
-              <button className="btn btn-primary" onClick={() => navigate('/files')}><RefreshCw size={15} /> Open File Manager</button>
-              <button className="btn btn-ghost" onClick={() => fileRef.current?.click()}><Upload size={15} /> Add music</button>
+              <button className="btn btn-primary" onClick={() => fileRef.current?.click()}><Upload size={15} /> Add music</button>
             </div>
           )}
         </div>
@@ -224,7 +219,7 @@ export default function Music() {
             {filtered.map(t => (
               <div key={t.id} className="list-row" onClick={() => playTrack(t.id, filtered.map(x => x.id))} style={{ cursor: 'pointer' }}>
                 <div className="thumb">
-                  {t.cover ? <img src={t.cover} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: 'inherit' }} /> : <Music2 size={20} color="var(--fg-muted)" />}
+                  <Cover src={t.cover} alt={t.name + ' artwork'} />
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontWeight: 600, fontSize: 14, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{t.name}</div>

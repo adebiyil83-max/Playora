@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">PLAYORA</string>
+    <string name="widget_music_label">PLAYORA Music</string>
+    <string name="widget_video_label">PLAYORA Video</string>
+    <string name="widget_music_desc">Current song with artwork, progress and music controls</string>
+    <string name="widget_video_desc">Current video with thumbnail, progress and video controls</string>
+    <string name="widget_prev">Previous</string>
+    <string name="widget_next">Next</string>
+    <string name="widget_play">Play or pause</string>
+    <string name="widget_art_desc">Artwork</string>
 </resources>

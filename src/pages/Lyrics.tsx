@@ -1,94 +1,37 @@
-import { useRef, useState, useEffect } from 'react'
-import { Upload } from 'lucide-react'
+import { useStore } from '../store'
+import LyricsView from '../components/LyricsView'
+import Cover from '../components/Cover'
+import { Music2 } from 'lucide-react'
 
-function parseLrc(text: string): { time: number; text: string }[] {
-  const lines = text.split('\n')
-  const out: { time: number; text: string }[] = []
-  const re = /\[(\d+):(\d+(?:\.\d+)?)\](.*)/
-  for (const l of lines) {
-    const m = l.match(re)
-    if (!m) continue
-    const time = +m[1]*60 + +m[2]
-    out.push({ time, text: m[3].trim() })
-  }
-  return out.sort((a,b) => a.time - b.time)
-}
-
+/** Lyrics for the song that is playing now. Full controls, synced highlight and .lrc loading. */
 export default function Lyrics() {
-  const audioRef = useRef<HTMLAudioElement>(null)
-  const [lrc, setLrc] = useState<{time:number;text:string}[]>([])
-  const [audioUrl, setAudioUrl] = useState<string | null>(null)
-  const [current, setCurrent] = useState(0)
-  const [fontSize, setFontSize] = useState(18)
-  const [color, setColor] = useState('#ffffff')
-  const [highlight, setHighlight] = useState('#7c3aed')
-
-  useEffect(() => {
-    const a = audioRef.current
-    if (!a) return
-    const onTime = () => {
-      const t = a.currentTime
-      let idx = 0
-      for (let i=0;i<lrc.length;i++) if (lrc[i].time <= t) idx = i
-      setCurrent(idx)
-    }
-    a.addEventListener('timeupdate', onTime)
-    return () => a.removeEventListener('timeupdate', onTime)
-  }, [lrc])
-
-  const loadLrc = (f: File) => {
-    const r = new FileReader()
-    r.onload = () => setLrc(parseLrc(String(r.result)))
-    r.readAsText(f)
-  }
-
-  const loadAudio = (f: File) => setAudioUrl(URL.createObjectURL(f))
+  const track = useStore(s => s.tracks.find(t => t.id === s.player.currentTrackId) || null)
+  const position = useStore(s => s.player.position)
+  const isPlaying = useStore(s => s.player.isPlaying)
+  const setPosition = useStore(s => s.setPosition)
 
   return (
     <div className="fade-in">
-      <h2 className="section-title" style={{ marginBottom: 16 }}>Lyrics Studio</h2>
+      <h2 className="section-title" style={{ marginBottom: 12 }}>Lyrics</h2>
 
-      <div className="card" style={{ marginBottom: 16 }}>
-        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-          <label className="btn btn-primary" style={{ cursor: 'pointer' }}>
-            <Upload size={16} /> Load audio
-            <input type="file" accept="audio/*" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => e.target.files?.[0] && loadAudio(e.target.files[0])} />
-          </label>
-          <label className="btn btn-ghost" style={{ cursor: 'pointer' }}>
-            <Upload size={16} /> Load .lrc
-            <input type="file" accept=".lrc,.txt" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => e.target.files?.[0] && loadLrc(e.target.files[0])} />
-          </label>
+      {track && (
+        <div className="card" style={{ marginBottom: 12, display: 'flex', gap: 12, alignItems: 'center' }}>
+          <div style={{ width: 56, height: 56, borderRadius: 10, overflow: 'hidden', flexShrink: 0 }}>
+            <Cover src={track.cover} alt={track.name + ' artwork'} />
+          </div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontWeight: 700, fontSize: 15, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{track.name}</div>
+            <div style={{ fontSize: 12, color: 'var(--fg-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {track.artist}{track.album && track.album !== 'Unknown Album' ? ' • ' + track.album : ''}
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--fg-muted)', marginTop: 3 }}>{isPlaying ? 'Now playing' : 'Paused'}</div>
+          </div>
+          <Music2 size={18} color="var(--accent)" />
         </div>
-        {audioUrl && <audio ref={audioRef} src={audioUrl} controls style={{ width: '100%', marginTop: 12 }} />}
-      </div>
-
-      <div className="card" style={{ marginBottom: 16 }}>
-        <h3 style={{ marginBottom: 8 }}>Customisation</h3>
-        <div className="row" style={{ gap: 8, marginBottom: 8 }}>
-          <label style={{ fontSize: 13 }}>Font size</label>
-          <input className="range" type="range" min={12} max={32} step={1} value={fontSize} onChange={e => setFontSize(+e.target.value)} style={{ flex: 1 }} />
-        </div>
-        <div className="row" style={{ gap: 8, marginBottom: 8 }}>
-          <label style={{ fontSize: 13 }}>Text color</label>
-          <input type="color" value={color} onChange={e => setColor(e.target.value)} />
-          <label style={{ fontSize: 13, marginLeft: 12 }}>Highlight</label>
-          <input type="color" value={highlight} onChange={e => setHighlight(e.target.value)} />
-        </div>
-      </div>
+      )}
 
       <div className="card">
-        <h3 style={{ marginBottom: 8 }}>Karaoke</h3>
-        <div style={{ maxHeight: 400, overflowY: 'auto', fontSize, lineHeight: 1.6 }}>
-          {lrc.length === 0 ? <div className="empty"><h3>No lyrics loaded</h3></div> : lrc.map((l, i) => (
-            <div key={i} style={{
-              padding: '6px 0',
-              color: i === current ? highlight : color,
-              fontWeight: i === current ? 700 : 400,
-              transform: i === current ? 'scale(1.05)' : 'none',
-              transition: 'all .2s',
-            }}>{l.text || '♪'}</div>
-          ))}
-        </div>
+        <LyricsView track={track} position={position} onSeek={(t) => setPosition(Math.max(0, t))} />
       </div>
     </div>
   )

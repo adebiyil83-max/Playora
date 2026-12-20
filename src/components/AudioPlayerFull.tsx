@@ -2,9 +2,11 @@ import { useRef, useState } from 'react'
 import { useStore } from '../store'
 import { formatTime } from '../utils/format'
 import Visualizer from './Visualizer'
+import Cover from './Cover'
+import LyricsView from './LyricsView'
 import {
   X, Play, Pause, SkipForward, SkipBack, Shuffle, Repeat, Repeat1, Heart, Volume2, ListMusic,
-  Save, Trash2, ArrowUp, ArrowDown, ArrowUpDown, Clock, XCircle, CircleSlash,
+  Save, Trash2, ArrowUp, ArrowDown, ArrowUpDown, Clock, XCircle,
 } from 'lucide-react'
 import type { PlayerState } from '../types'
 
@@ -16,7 +18,9 @@ const BACKGROUNDS: Record<string, string> = {
   plain: 'var(--bg-card)',
 }
 
-export default function AudioPlayerFull({ onClose }: { onClose: () => void }) {
+export type PlayerTab = 'player' | 'queue' | 'equalizer' | 'lyrics' | 'playlists'
+
+export default function AudioPlayerFull({ onClose, initialTab = 'player' }: { onClose: () => void; initialTab?: PlayerTab }) {
   const player = useStore(s => s.player)
   const currentTrackId = player.currentTrackId
   const isPlaying = player.isPlaying
@@ -51,10 +55,8 @@ export default function AudioPlayerFull({ onClose }: { onClose: () => void }) {
   const loadQueue = useStore(s => s.loadQueue)
   const deleteQueue = useStore(s => s.deleteQueue)
   const setQueue = useStore(s => s.setQueue)
-  const recordSkip = useStore(s => s.recordSkip)
   const pressTimer = useRef<number | null>(null)
-  const [tab, setTab] = useState<'player' | 'queue' | 'equalizer' | 'lyrics' | 'playlists'>('player')
-  const [lrc, setLrc] = useState<{ time: number; text: string }[]>([])
+  const [tab, setTab] = useState<PlayerTab>(initialTab)
   const [newPlaylistName, setNewPlaylistName] = useState('')
   const [selectedPlaylist, setSelectedPlaylist] = useState('')
   const [queueName, setQueueName] = useState('')
@@ -102,7 +104,7 @@ export default function AudioPlayerFull({ onClose }: { onClose: () => void }) {
               onPointerUp={() => { if (pressTimer.current) { clearTimeout(pressTimer.current); pressTimer.current = null } }}
               onPointerLeave={() => { if (pressTimer.current) { clearTimeout(pressTimer.current); pressTimer.current = null } }}
               style={{ aspectRatio: '1', borderRadius: 'var(--radius)', overflow: 'hidden', background: 'linear-gradient(135deg,#2a1a4a,#1a2a4a)', display: 'grid', placeItems: 'center', marginBottom: 12, position: 'relative', touchAction: 'manipulation' }}>
-              {track.cover ? <img src={track.cover} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <div style={{ fontSize: 80, fontWeight: 900, color: 'white' }}>♪</div>}
+              <Cover src={track.cover} alt={track.name + ' album artwork'} />
             </div>
             <div style={{ marginBottom: 10 }}>
               <Visualizer style={settings.visualizerStyle} playing={isPlaying} height={72} />
@@ -116,15 +118,16 @@ export default function AudioPlayerFull({ onClose }: { onClose: () => void }) {
             <div className="row" style={{ justifyContent: 'space-between', fontSize: 12, color: 'var(--fg-muted)', marginBottom: 12 }}>
               <span>{formatTime(position)}</span><span>{formatTime(duration)}</span>
             </div>
-            <div className="row" style={{ justifyContent: 'center', gap: 18, marginBottom: 16 }}>
-              <button className="btn-icon" onClick={toggleShuffle} style={{ color: shuffle ? 'var(--accent)' : 'inherit' }} aria-label="Shuffle"><Shuffle size={20} /></button>
-              <button className="btn-icon" onClick={prev} aria-label="Previous"><SkipBack size={24} /></button>
-              <button onClick={togglePlay} style={{ width: 60, height: 60, borderRadius: '50%', background: 'linear-gradient(135deg,var(--accent),var(--accent-2))', color: 'white', display: 'grid', placeItems: 'center', boxShadow: '0 0 24px var(--accent-glow)' }} aria-label="Play or pause">
+            <div className="row" style={{ justifyContent: 'center', gap: 20, marginBottom: 16 }}>
+              <button className="btn-icon" onClick={toggleShuffle} style={{ color: shuffle ? 'var(--accent)' : 'inherit', position: 'relative' }} aria-label="Shuffle" title={shuffle ? 'Shuffle on' : 'Shuffle off'}>
+                <Shuffle size={20} />
+              </button>
+              <button className="btn-icon" onClick={prev} aria-label="Previous track" title="Previous"><SkipBack size={24} /></button>
+              <button onClick={togglePlay} style={{ width: 60, height: 60, borderRadius: '50%', background: 'linear-gradient(135deg,var(--accent),var(--accent-2))', color: 'white', display: 'grid', placeItems: 'center', boxShadow: '0 0 24px var(--accent-glow)' }} aria-label={isPlaying ? 'Pause' : 'Play'}>
                 {isPlaying ? <Pause size={26} /> : <Play size={26} />}
               </button>
-              <button className="btn-icon" onClick={next} aria-label="Next"><SkipForward size={24} /></button>
-              <button className="btn-icon" onClick={() => { recordSkip(track.id); next() }} aria-label="Skip this track" title="Skip this track (not for me)"><CircleSlash size={20} /></button>
-              <button className="btn-icon" onClick={cycleRepeat} style={{ color: repeat !== 'off' ? 'var(--accent)' : 'inherit' }} aria-label="Repeat">
+              <button className="btn-icon" onClick={next} aria-label="Next track" title="Next"><SkipForward size={24} /></button>
+              <button className="btn-icon" onClick={cycleRepeat} style={{ color: repeat !== 'off' ? 'var(--accent)' : 'inherit', position: 'relative' }} aria-label={'Repeat: ' + repeat} title={repeat === 'one' ? 'Repeat one' : repeat === 'all' ? 'Repeat queue' : 'Repeat off'}>
                 {repeat === 'one' ? <Repeat1 size={20} /> : <Repeat size={20} />}
               </button>
             </div>
@@ -132,9 +135,6 @@ export default function AudioPlayerFull({ onClose }: { onClose: () => void }) {
               <button className="btn-icon" onClick={() => toggleFav(track.id)} style={{ color: track.favorite ? 'var(--danger)' : 'inherit' }} aria-label="Favourite"><Heart size={20} fill={track.favorite ? 'currentColor' : 'none'} /></button>
               <Volume2 size={18} />
               <input className="range" type="range" min={0} max={1} step={0.01} value={settings.volume} aria-label="Volume" onChange={e => setSettings({ volume: +e.target.value })} />
-            </div>
-            <div className="row" style={{ gap: 8, marginBottom: 8 }}>
-              <button className="btn btn-ghost" style={{ flex: 1, justifyContent: 'center' }} onClick={() => setTab('queue')}><ListMusic size={15} /> Show queue</button>
             </div>
             <div className="col" style={{ gap: 8 }}>
               <label style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Speed: {settings.playbackSpeed}x</label>
@@ -179,28 +179,7 @@ export default function AudioPlayerFull({ onClose }: { onClose: () => void }) {
         )}
 
         {tab === 'lyrics' && (
-          <div>
-            <div className="row" style={{ gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
-              <label className="btn btn-ghost" style={{ cursor: 'pointer' }}>
-                Load .lrc
-                <input type="file" accept=".lrc,.txt" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => {
-                  const f = e.target.files?.[0]; if (!f) return
-                  const r = new FileReader(); r.onload = () => {
-                    const lines = String(r.result).split('\n'); const out: { time: number; text: string }[] = []
-                    const re = /\[(\d+):(\d+(?:\.\d+)?)\](.*)/
-                    for (const l of lines) { const m = l.match(re); if (!m) continue; out.push({ time: +m[1]*60 + +m[2], text: m[3].trim() }) }
-                    setLrc(out.sort((a,b) => a.time - b.time))
-                  }; r.readAsText(f); e.target.value = ''
-                }} />
-              </label>
-            </div>
-            <div style={{ maxHeight: 320, overflowY: 'auto', fontSize: 16, lineHeight: 1.6 }}>
-              {lrc.length === 0 ? <div className="empty"><h3>No lyrics loaded</h3><p>Load a .lrc file to see synced lyrics.</p></div> : lrc.map((l, i) => {
-                const active = l.time <= position && (i === lrc.length - 1 || lrc[i+1].time > position)
-                return <div key={i} style={{ padding: '4px 0', color: active ? 'var(--accent)' : 'var(--fg-muted)', fontWeight: active ? 700 : 400 }}>{l.text || '♪'}</div>
-              })}
-            </div>
-          </div>
+          <LyricsView track={track} position={position} onSeek={(t) => setPosition(t)} />
         )}
 
         {tab === 'playlists' && (
@@ -259,7 +238,7 @@ export default function AudioPlayerFull({ onClose }: { onClose: () => void }) {
                     >
                       <span style={{ width: 20, fontSize: 11, color: 'var(--fg-muted)', textAlign: 'right' }}>{isCur && isPlaying ? '▶' : i + 1}</span>
                       <div className="thumb" style={{ width: 34, height: 34 }}>
-                        {t.cover ? <img src={t.cover} alt="" /> : <span style={{ fontSize: 14 }}>♪</span>}
+                        <Cover src={t.cover} alt="" />
                       </div>
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ fontWeight: isCur ? 700 : 500, fontSize: 13, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{t.name}</div>

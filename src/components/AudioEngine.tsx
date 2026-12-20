@@ -1,7 +1,12 @@
 import { useEffect, useRef } from 'react'
 import { useStore } from '../store'
 import { audioBus } from '../utils/audioBus'
-import { nativeUpdateWidget } from '../utils/native'
+import {
+  hasNative, nativeRequestNotificationPermission, nativeStopMediaSession,
+  nativeUpdateMediaSessionFull, nativeUpdateWidget,
+} from '../utils/native'
+import { resolveCover } from '../utils/artwork'
+import { ensureMediaActionHandler, setMusicActionHandler } from './backgroundAudio'
 
 const PRESET_GAINS: Record<string, number[]> = {
   'Flat': [0,0,0,0,0,0,0,0,0,0],
@@ -35,6 +40,9 @@ export default function AudioEngine() {
   const position = useStore(s => s.player.position)
   const settings = useStore(s => s.settings)
   const track = useStore(s => s.tracks.find(t => t.id === currentTrackId) || null)
+  const queue = useStore(s => s.player.queue)
+  const queueIndex = useStore(s => s.player.queueIndex)
+  const duration = useStore(s => s.player.duration)
 
   // init web audio graph once: source -> 10 EQ bands -> bass -> analyser -> destination
   useEffect(() => {
@@ -125,9 +133,14 @@ export default function AudioEngine() {
         try { a.currentTime = lp } catch {}
       }
       useStore.getState().setDuration(d)
+      // If the current track comes from a remote URL, retry artwork for missing metadata.
+      if (t.artist && t.artist !== 'Unknown Artist' && t.cover && t.cover.startsWith('content://')) {
+        useStore.getState().updateTrack(t.id, { cover: null })
+      }
     }
     a.addEventListener('loadedmetadata', onMeta)
     if (a.readyState >= 1) onMeta()
+    useStore.getState().setDuration(0)
     return () => {
       a.removeEventListener('loadedmetadata', onMeta)
       const cur = a.currentTime
@@ -144,7 +157,10 @@ export default function AudioEngine() {
     if (!a || !track) return
     if (isPlaying) {
       ctxRef.current?.resume()
-      a.play().catch(() => useStore.getState().setIsPlaying(false))
+      a.play().catch((err: any) => {
+        // AbortError happens when the user changes track quickly; it is not a real failure.
+        if (err?.name !== 'AbortError') useStore.getState().setIsPlaying(false)
+      })
     } else {
       a.pause()
     }
@@ -254,16 +270,42 @@ export default function AudioEngine() {
     }
   }, [settings.sleepTimerMinutes, settings.sleepFadeSeconds])
 
-  // lock-screen / notification / Bluetooth headset controls (Media Session)
+  // ------------------------------------------------------------------
+  // Notification / lock-screen / headset / Bluetooth controls (Media Session)
+  // ------------------------------------------------------------------
+  const coverSrc = track ? resolveCover(track) : null
+
+  // Route media buttons (notification, lock screen, Bluetooth, headset) to the player.
+  useEffect(() => {
+    ensureMediaActionHandler()
+    setMusicActionHandler((action: string) => {
+      const st = useStore.getState()
+      if (action === 'play') st.setIsPlaying(true)
+      else if (action === 'pause') st.setIsPlaying(false)
+      else if (action === 'stop') st.setIsPlaying(false)
+      else if (action === 'next') st.next()
+      else if (action === 'prev') st.prev()
+      else if (action.startsWith('seek:')) {
+        const ms = Number(action.slice(5))
+        if (isFinite(ms) && ms >= 0) {
+          const a = audioRef.current
+          if (a) a.currentTime = ms / 1000
+          st.setPosition(ms / 1000)
+        }
+      }
+    })
+    return () => setMusicActionHandler(null)
+  }, [])
+
   useEffect(() => {
     if (!('mediaSession' in navigator)) return
     try {
       if (track) {
         navigator.mediaSession.metadata = new MediaMetadata({
           title: track.name,
-          artist: track.artist,
-          album: track.album,
-          artwork: track.cover ? [{ src: track.cover, sizes: '512x512' }] : [],
+          artist: track.artist === 'Unknown Artist' ? 'PLAYORA' : track.artist,
+          album: track.album || 'PLAYORA',
+          artwork: coverSrc ? [{ src: coverSrc, sizes: '512x512', type: coverSrc.startsWith('data:image/svg') ? 'image/svg+xml' : 'image/jpeg' }] : [],
         })
       }
       navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused'
@@ -285,17 +327,81 @@ export default function AudioEngine() {
         if (a && isFinite(a.duration)) a.currentTime = Math.min(a.duration, a.currentTime + 10)
       })
     } catch {}
-  }, [currentTrackId, isPlaying, track?.name, track?.artist, track?.album, track?.cover])
+  }, [currentTrackId, isPlaying, track?.name, track?.artist, track?.album, coverSrc])
 
-  // home-screen widget update (native bridge) when the current track changes
+  // Android: real media notification + lock-screen controls while music plays or is paused.
+  useEffect(() => {
+    if (!track) {
+      if (hasNative('stopMediaSession')) { try { nativeStopMediaSession() } catch { /* ignore */ } }
+      return
+    }
+    const st = useStore.getState()
+    const hasPrev = st.player.queueIndex > 0
+    const hasNext = st.player.queueIndex < st.player.queue.length - 1 || st.player.repeat !== 'off'
+    if (isPlaying && hasNative('requestNotificationPermission')) {
+      try { nativeRequestNotificationPermission() } catch { /* ignore */ }
+    }
+    const push = () => {
+      const a = audioRef.current
+      const pos = a && isFinite(a.currentTime) ? a.currentTime : useStore.getState().player.position
+      const dur = a && isFinite(a.duration) && a.duration > 0 ? a.duration : useStore.getState().player.duration
+      if (hasNative('updateMediaSessionFull')) {
+        try {
+          nativeUpdateMediaSessionFull({
+            title: track.name,
+            artist: track.artist === 'Unknown Artist' ? '' : track.artist,
+            album: track.album || '',
+            artwork: coverSrc,
+            playing: useStore.getState().player.isPlaying,
+            hasPrev, hasNext,
+            positionMs: Math.max(0, Math.round(pos * 1000)),
+            durationMs: Math.max(0, Math.round(dur * 1000)),
+            isVideo: false,
+          })
+        } catch { /* ignore */ }
+      }
+    }
+    push()
+    const iv = window.setInterval(push, 1000)
+    return () => window.clearInterval(iv)
+  }, [currentTrackId, isPlaying, track?.name, track?.artist, track?.album, coverSrc, hasNative('updateMediaSessionFull')])
+
+  // Home-screen music widget: updates on track / state change and while playing (progress).
   useEffect(() => {
     if (!track) return
-    void nativeUpdateWidget({
-      title: track.name, artist: track.artist, album: track.album, isPlaying,
-      cover: track.cover ? track.cover.slice(0, 2000) : null,
-      queueLength: useStore.getState().player.queue.length,
-    })
-  }, [track?.id, track?.name, track?.artist, isPlaying])
+    const pushWidget = () => {
+      const a = audioRef.current
+      const pos = a && isFinite(a.currentTime) ? a.currentTime : useStore.getState().player.position
+      const dur = a && isFinite(a.duration) && a.duration > 0 ? a.duration : useStore.getState().player.duration
+      const st = useStore.getState()
+      void nativeUpdateWidget({
+        kind: 'music',
+        title: track.name,
+        artist: track.artist === 'Unknown Artist' ? 'PLAYORA' : track.artist,
+        album: track.album || '',
+        playing: st.player.isPlaying,
+        cover: coverSrc,
+        hasPrev: st.player.queueIndex > 0,
+        hasNext: st.player.queueIndex < st.player.queue.length - 1 || st.player.repeat !== 'off',
+        positionMs: Math.max(0, Math.round(pos * 1000)),
+        durationMs: Math.max(0, Math.round(dur * 1000)),
+      })
+    }
+    pushWidget()
+    const iv = window.setInterval(pushWidget, 2000)
+    return () => window.clearInterval(iv)
+  }, [track?.id, track?.name, track?.artist, track?.album, isPlaying, coverSrc, queue.length, queueIndex, duration])
+
+  // Keep the OS media notification in sync with progress (browser Media Session position state).
+  useEffect(() => {
+    if (!('mediaSession' in navigator) || !track) return
+    try {
+      const ms: any = navigator.mediaSession
+      if (typeof ms.setPositionState === 'function' && duration > 0 && isFinite(position)) {
+        ms.setPositionState({ duration, position: Math.min(Math.max(0, position), duration), playbackRate: settings.playbackSpeed || 1 })
+      }
+    } catch { /* ignore */ }
+  }, [position, duration, currentTrackId])
 
   // apply EQ gains (+ headphone profile trim)
   useEffect(() => {
@@ -344,7 +450,17 @@ export default function AudioEngine() {
         if (a) useStore.getState().setDuration(a.duration || 0)
       }}
       onEnded={() => {
-        useStore.getState().next()
+        const st = useStore.getState()
+        if (st.player.repeat === 'one') {
+          // Repeat one: restart the same track reliably (the browser does not auto-play at the end).
+          const a = audioRef.current
+          if (a) { try { a.currentTime = 0 } catch { /* ignore */ } }
+          st.setPosition(0)
+          st.setIsPlaying(true)
+          a?.play().catch(() => st.setIsPlaying(false))
+          return
+        }
+        st.next()
       }}
       onError={() => {
         useStore.getState().setIsPlaying(false)
