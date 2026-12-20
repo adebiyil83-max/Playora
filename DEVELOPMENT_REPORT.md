@@ -118,3 +118,10 @@ Build: passed. 21 routes opened in a browser with no console errors. Scripted ch
 - **I. Backup:** JSON export/restore with merge/replace, AES-GCM PIN encryption, WebDAV upload with CORS.
 - **J. Exclusive modules:** Sleep, SoundCheck, Mini, Memories, Quick Control.
 - **K. Limits:** folder write only in Chrome/Edge; browser video codec support; 25-second rescan instead of file watchers; no raw sockets.
+
+## Latest update — video scan fix, player redesign, official icon
+- Root causes found for missing videos: (1) each video was probed sequentially with a 7 s timeout before anything was saved, so the library stayed empty while the scan appeared stuck; (2) WebView could not reliably play or probe `content://` URIs; (3) the permission bridge could drop a request when another permission dialog was active; (4) API 34 partial media access was not handled; (5) scan results did not report 0-video scans as failures.
+- Fixes: immediate save in `nativeMedia.ts`, background thumbnail/duration enrichment, `scanMediaStore` with files fallback and diagnostics, loopback HTTP range server in `MainActivity.java`, permission latch queue + `READ_MEDIA_VISUAL_USER_SELECTED`, native thumbnails, clearer scan status UI.
+- Video player rebuilt with top toolbar, bottom timeline/controls, 3 s auto-hide, gestures, seek feedback, drag preview and auto-resume.
+- New official launcher icon set (legacy, round, adaptive foreground) and web icons.
+- Browser checks passed; real Android device testing is still required.

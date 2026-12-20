@@ -1,9 +1,11 @@
-import { useRef, useState, useMemo } from 'react'
+import { useRef, useState, useMemo, useSyncExternalStore } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useStore } from '../store'
-import { formatTime, formatBytes } from '../utils/format'
+import { formatTime } from '../utils/format'
 import { addSessionRoot } from '../utils/device'
-import { nativeMediaSupported, importNativeMedia } from '../utils/nativeMedia'
+import {
+  nativeMediaSupported, importNativeMedia, getNativeScanState, subscribeNativeScan, nativeOpenSettings,
+} from '../utils/nativeMedia'
 import { buildSeries, episodeLabel, isMovie, nextEpisode, seriesInfoOf } from '../utils/videoOrg'
 import type { VideoItem } from '../types'
 import {
@@ -55,9 +57,14 @@ export default function Videos() {
   const [statusF, setStatusF] = useState<'all' | 'unwatched' | 'watched' | 'progress'>('all')
   const [sort, setSort] = useState<'name' | 'date' | 'duration' | 'size'>('name')
   const [toAdd, setToAdd] = useState('')
-  const [scanToast, setScanToast] = useState('')
   const [scanning, setScanning] = useState(false)
-  const flashScan = (m: string) => { setScanToast(m); window.setTimeout(() => setScanToast(''), 3000) }
+  const scanState = useSyncExternalStore(subscribeNativeScan, getNativeScanState, getNativeScanState)
+  const scanningProgress = scanning || scanState.phase === 'requesting' || scanState.phase === 'scanning' || scanState.phase === 'enriching'
+  const rescan = async () => {
+    if (scanning) return
+    setScanning(true)
+    try { await importNativeMedia('video', { userInitiated: true }) } catch { /* scan state shows the reason */ } finally { setScanning(false) }
+  }
 
   const inWatchlist = (id: string) => watchlist.some(w => w.videoId === id)
 
@@ -135,14 +142,50 @@ export default function Videos() {
           <Upload size={16} /> Add videos
         </button>
         {nativeMediaSupported() && (
-          <button className="btn btn-ghost" disabled={scanning} onClick={async () => { setScanning(true); try { const m = await importNativeMedia('video'); flashScan(m) } catch (e: any) { flashScan(e?.message || 'Scan failed') } finally { setScanning(false) } }} title="Scan device media library">
+          <button className="btn btn-ghost" disabled={scanning} onClick={rescan} title="Scan the device media library again">
             <RefreshCw size={16} /> {scanning ? 'Scanning…' : 'Rescan device'}
           </button>
         )}
         <input ref={fileRef} type="file" multiple accept="video/*,.srt,.vtt" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => { pickFiles(e.target.files); e.target.value = '' }} />
       </div>
 
-      {scanToast && <div style={{ fontSize: 12, color: 'var(--accent)', marginBottom: 8 }}>{scanToast}</div>}
+      {nativeMediaSupported() && (scanningProgress || scanState.message) && (
+        <div className="card" style={{ padding: 12, marginBottom: 12, borderColor: scanState.phase === 'error' || (scanState.phase === 'done' && !scanState.ok) ? 'var(--danger)' : 'var(--accent)' }}>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <RefreshCw size={14} className={scanningProgress ? 'spin' : undefined} style={{ color: scanState.phase === 'error' || (scanState.phase === 'done' && !scanState.ok) ? 'var(--danger)' : 'var(--accent)' }} />
+            <strong style={{ fontSize: 13, color: '#fff' }}>
+              {scanningProgress ? scanState.message : scanState.phase === 'error' || !scanState.ok ? 'Video scan: needs attention' : 'Video scan complete'}
+            </strong>
+            {!scanningProgress && scanState.message && (
+              <span style={{ fontSize: 12, color: scanState.ok ? 'var(--success)' : 'var(--danger)' }}>{scanState.message}</span>
+            )}
+            {scanningProgress && (
+              <span style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
+                {scanState.progress.total > 0 ? `${scanState.progress.done} / ${scanState.progress.total} thumbnails · ` : ''}
+                {scanState.found.video} video{scanState.found.video === 1 ? '' : 's'} found
+              </span>
+            )}
+          </div>
+          {scanningProgress && scanState.phase !== 'enriching' && (
+            <div style={{ height: 4, borderRadius: 4, background: 'var(--bg-hover)', marginTop: 8, overflow: 'hidden' }}>
+              <div style={{ width: '35%', height: '100%', background: 'var(--accent)', animation: 'scanSlide 1.1s ease-in-out infinite' }} />
+            </div>
+          )}
+          {scanningProgress && scanState.phase === 'enriching' && scanState.progress.total > 0 && (
+            <div style={{ height: 4, borderRadius: 4, background: 'var(--bg-hover)', marginTop: 8, overflow: 'hidden' }}>
+              <div style={{ width: Math.round((scanState.progress.done / scanState.progress.total) * 100) + '%', height: '100%', background: 'var(--accent)', transition: 'width .2s' }} />
+            </div>
+          )}
+          {!scanningProgress && scanState.detail && (
+            <div style={{ fontSize: 11, color: 'var(--fg-muted)', marginTop: 6, lineHeight: 1.5 }}>Diagnostics: {scanState.detail}</div>
+          )}
+          {!scanningProgress && scanState.permissionDenied && (
+            <button className="btn btn-primary" style={{ marginTop: 8, padding: '7px 12px', fontSize: 12 }} onClick={() => { void nativeOpenSettings() }}>
+              Open Android settings
+            </button>
+          )}
+        </div>
+      )}
       <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
         {VIEWS.map(v => (
           <button key={v.id} className={'chip' + (view === v.id ? ' active' : '')} onClick={() => { setView(v.id); setDrill(null) }}>{v.label}</button>
@@ -180,9 +223,11 @@ export default function Videos() {
 
       {videos.length === 0 && (
         <div className="card" style={{ padding: 12, marginBottom: 12, fontSize: 13, color: 'var(--fg-muted)' }}>
-          {roots.length === 0
-            ? 'No videos found yet. Open the File Manager and add your Movies or DCIM folder (or an SD card folder). PLAYORA scans it automatically.'
-            : 'Folders are connected but no videos are in the library yet. Press Rescan in the File Manager.'}
+          {nativeMediaSupported()
+            ? 'No videos in the library yet. PLAYORA scans the phone automatically when it opens. Press "Rescan device" to scan again. If your videos are on an SD card, make sure Android Photos and videos permission is allowed.'
+            : roots.length === 0
+              ? 'No videos found yet. Open the File Manager and add your Movies or DCIM folder (or an SD card folder). PLAYORA scans it automatically.'
+              : 'Folders are connected but no videos are in the library yet. Press Rescan in the File Manager.'}
         </div>
       )}
 
@@ -293,13 +338,14 @@ export default function Videos() {
                 <div className="grid">
                   {filtered.map(v => (
                     <div key={v.id} className="card media-card">
-                      <div className="media-thumb" style={{ aspectRatio: '16/9' }} onClick={() => openVideo(v, filtered)}>
-                        {v.thumbnail ? <img src={v.thumbnail} alt="" /> : <VideoIcon size={32} />}
+                      <div className="media-thumb vp-card-thumb" style={{ aspectRatio: '16/9' }} onClick={() => openVideo(v, filtered)}>
+                        {v.thumbnail ? <img src={v.thumbnail} alt={v.name} loading="lazy" /> : <div className="thumb-fallback"><VideoIcon size={26} color="#e879f9" /></div>}
                         <div className="play-overlay"><Play size={28} color="white" /></div>
+                        <span className="vp-card-progress"><span style={{ width: (v.watched ? 100 : v.duration > 0 ? Math.min(100, (v.position / v.duration) * 100) : 0) + '%' }} /></span>
                       </div>
                       <div className="media-info" onClick={() => openVideo(v, filtered)}>
                         <div className="media-title">{v.name}</div>
-                        <div className="media-sub">{v.position > 2 ? 'Resume at ' + formatTime(v.position) : v.watched ? 'Watched' : 'Not started'}</div>
+                        <div className="media-sub">{[v.duration > 0 ? formatTime(v.duration) : null, v.position > 2 ? 'Resume at ' + formatTime(v.position) : v.watched ? 'Completed' : 'Not started'].filter(Boolean).join(' • ')}</div>
                       </div>
                       <div className="row" style={{ padding: '0 8px 8px' }}>
                         <button className="btn-icon" onClick={() => removeFromCollection(col.id, undefined, v.id)} title="Remove from collection" aria-label="Remove from collection"><Trash2 size={14} /></button>
@@ -366,28 +412,28 @@ export default function Videos() {
         <div className="grid">
           {filtered.map(v => (
             <div key={v.id} className="card media-card" onClick={() => openVideo(v, filtered)} style={{ cursor: 'pointer' }}>
-              <div className="media-thumb" style={{ aspectRatio: '16/9', position: 'relative' }}>
-                {v.thumbnail ? <img src={v.thumbnail} alt="" /> : <VideoIcon size={32} />}
+              <div className="media-thumb vp-card-thumb" style={{ aspectRatio: '16/9', position: 'relative' }}>
+                {v.thumbnail ? <img src={v.thumbnail} alt={v.name} loading="lazy" /> : <div className="thumb-fallback"><VideoIcon size={26} color="#e879f9" /><span>{(v.format || 'VIDEO').toUpperCase()}</span></div>}
                 <div className="play-overlay"><Play size={28} color="white" /></div>
                 {v.duration > 0 && (
-                  <span style={{ position: 'absolute', right: 6, bottom: 6, background: 'rgba(0,0,0,.75)', color: '#fff', fontSize: 11, padding: '1px 6px', borderRadius: 6 }}>{formatTime(v.duration)}</span>
+                  <span style={{ position: 'absolute', right: 6, bottom: 8, background: 'rgba(0,0,0,.78)', color: '#fff', fontSize: 11, padding: '1px 6px', borderRadius: 6 }}>{formatTime(v.duration)}</span>
                 )}
                 {v.watched && (
-                  <span style={{ position: 'absolute', left: 6, top: 6, background: 'rgba(34,197,94,.9)', color: '#fff', fontSize: 10, padding: '2px 6px', borderRadius: 6 }}>Watched</span>
+                  <span style={{ position: 'absolute', left: 6, top: 6, background: 'rgba(34,197,94,.9)', color: '#fff', fontSize: 10, padding: '2px 6px', borderRadius: 6 }}>Completed</span>
                 )}
                 {!v.watched && seriesInfoOf(v) && (
                   <span style={{ position: 'absolute', left: 6, top: 6, background: 'rgba(0,0,0,.7)', color: '#fff', fontSize: 10, padding: '2px 6px', borderRadius: 6 }}>Series</span>
                 )}
-                {v.position > 2 && v.duration > 0 && (
-                  <span style={{ position: 'absolute', left: 0, bottom: 0, height: 3, width: Math.min(100, (v.position / v.duration) * 100) + '%', background: 'var(--accent)' }} />
-                )}
+                <span className="vp-card-progress"><span style={{ width: (v.watched ? 100 : v.duration > 0 ? Math.min(100, (v.position / v.duration) * 100) : 0) + '%' }} /></span>
               </div>
               <div className="media-info">
-                <div className="media-title">{v.name}</div>
+                <div className="media-title" title={v.name}>{v.name}</div>
                 <div className="media-sub">
-                  {[v.width && v.height ? `${v.width}×${v.height}` : null, v.format ? v.format.toUpperCase() : null, v.size ? formatBytes(v.size) : null].filter(Boolean).join(' • ') || 'Video'}
+                  {[v.duration > 0 ? formatTime(v.duration) : null, v.width && v.height ? `${v.width}×${v.height}` : null, v.format ? v.format.toUpperCase() : null].filter(Boolean).join(' • ') || 'Video'}
                 </div>
-                <div className="media-sub">{v.position > 2 && !v.watched ? 'Resume at ' + formatTime(v.position) : v.watched ? 'Watched' : v.availableSubtitles?.length ? 'Subtitles: ' + v.availableSubtitles.length : 'Not started'}</div>
+                <div className="media-sub">
+                  {v.watched ? 'Completed' : v.position > 2 ? `Resume at ${formatTime(v.position)}` + (v.duration > 0 ? ' · ' + Math.round((v.position / v.duration) * 100) + '% watched' : '') : v.lastWatchedAt ? 'Last watched: not started' : 'Not started'}
+                </div>
               </div>
               <div className="row" style={{ padding: '0 8px 8px', gap: 2 }}>
                 <button className="btn-icon" onClick={e => { e.stopPropagation(); toggleFav(v.id) }} style={{ color: v.favorite ? 'var(--danger)' : 'inherit' }} aria-label="Favourite" title="Favourite">

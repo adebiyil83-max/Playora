@@ -154,3 +154,15 @@ Legend: `[x]` done and tested in this workspace · `[~]` partial or tested only 
 - Logic tests: 39/39 pass (including QR decode of pairing codes and QR matrix equality with a reference library).
 - Browser: 33 routes load without page errors; store, UI, audio, profile, floating-player and transfer-protocol checks pass.
 - Not tested: real two-phone WebRTC, real media playback, microphone recording, online catalogue, Android/iOS builds.
+
+## Video scanning fix, player redesign and official icon (latest)
+- Android: `scanMediaStore(kind)` scans every storage volume, the Video table and a MediaStore.Files fallback (MIME `video/%` plus MP4, MKV, AVI, MOV, 3GP, WebM and other extensions). Returns items plus diagnostics (permissions, volumes, row counts, errors).
+- Android: permission flow handles API 24–32 (`READ_EXTERNAL_STORAGE`), API 33 (`READ_MEDIA_VIDEO` / `READ_MEDIA_AUDIO`) and API 34+ partial access (`READ_MEDIA_VISUAL_USER_SELECTED`), with a latch queue so two permission calls do not conflict. `openAppSettings()` opens the system permission page.
+- Android: loopback HTTP media server streams `content://` URIs with HTTP Range support, so the WebView can play and seek videos and generate thumbnails.
+- Android: `getMediaThumbnail(uri)` returns real video thumbnails via `loadThumbnail` / `MediaStore.Video.Thumbnails`.
+- Web: native scan saves all videos immediately (no blocking probe), builds thumbnails/durations in the background, shows scan progress and counts, reports 0 videos as a warning with diagnostics, and Rescan always runs a fresh scan.
+- Web: Videos page and Home "Continue watching" show thumbnail, name, duration, watched progress and resume position.
+- Video player: title + all 16 features at the TOP as compact circular icons with labels (horizontally scrollable) plus extra Prev/Next/Screen Lock. Bottom has full-width timeline, current/total time, ±10s, play/pause and fullscreen.
+- Video player: controls stay 3 seconds after the last interaction and hide; single tap shows/hides only; double-tap centre play/pause; double-tap left/right ±10s with "+10s"/"-10s" feedback; hold for 2x speed and restore on release; timeline drag shows start, changing and destination time, seeks on release; auto-resume from the last position.
+- Launcher icon: official PLAYORA neon purple/magenta P-with-play icon generated for mdpi…xxxhdpi legacy, round and adaptive foreground; black adaptive background; web favicons and apple-touch icon updated.
+- Verified in the browser (desktop build preview): videos list, thumbnails, Continue Watching, toolbar, auto-hide, taps, double taps, feedback, hold speed, timeline drag, speed panel, resume. Not verified on a real Android device (no device or Android SDK here).

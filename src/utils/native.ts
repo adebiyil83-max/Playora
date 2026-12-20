@@ -8,6 +8,7 @@ export interface NativeMediaItem {
   name: string
   path?: string
   uri: string
+  url?: string
   artist?: string
   album?: string
   albumId?: number
@@ -16,6 +17,30 @@ export interface NativeMediaItem {
   size?: number
   mime?: string
   lastModified?: number
+  width?: number
+  height?: number
+  bucket?: string
+  fromFilesTable?: boolean
+  thumbnail?: string
+}
+
+export interface NativeScanDiagnostics {
+  volumes?: string[]
+  sdk?: number
+  kind?: string
+  errors?: string[]
+  permission?: Record<string, any>
+  videoTableCount?: number
+  filesFallbackCount?: number
+  videoCount?: number
+  audioCount?: number
+  serverPort?: number
+}
+
+export interface NativeScanResult {
+  items: NativeMediaItem[]
+  error: string
+  diagnostics: NativeScanDiagnostics | null
 }
 
 export interface PlayoraNativeBridge {
@@ -25,6 +50,14 @@ export interface PlayoraNativeBridge {
   requestMediaPermission?: (kind: 'audio' | 'video' | 'all') => Promise<boolean> | boolean
   /** Android: query MediaStore for audio or video files. Returns a JSON string or an array. */
   queryMediaStore?: (kind: 'audio' | 'video') => Promise<string | NativeMediaItem[]> | string | NativeMediaItem[]
+  /** Android: scan MediaStore and return { items, error, diagnostics } as JSON. */
+  scanMediaStore?: (kind: 'audio' | 'video') => Promise<string> | string
+  /** Android: permission, volume and server diagnostics as JSON. */
+  getMediaDiagnostics?: () => Promise<string> | string
+  /** Android: real thumbnail (data URL) for a content URI. */
+  getMediaThumbnail?: (uri: string) => Promise<string | null> | string | null
+  /** Android: open this app's system settings page. */
+  openAppSettings?: () => void
   /** Android: open the Storage Access Framework tree picker. Returns JSON { name, uri }. */
   pickDocumentTree?: () => Promise<string | { name: string; uri: string } | null>
   /** iOS: open the document picker. Returns JSON list of items. */
@@ -96,6 +129,39 @@ function parseList(raw: unknown): NativeMediaItem[] {
 
 export const nativeRequestPermission = (kind: 'audio' | 'video' | 'all' = 'all') => call<boolean>('requestMediaPermission', kind)
 export const nativeQueryMediaStore = async (kind: 'audio' | 'video') => parseList(await call<string | NativeMediaItem[]>('queryMediaStore', kind))
+
+export const nativeOpenSettings = () => call<void>('openAppSettings')
+export const nativeMediaThumbnail = (uri: string) => call<string>('getMediaThumbnail', uri)
+
+export async function nativeGetDiagnostics(): Promise<NativeScanDiagnostics | null> {
+  const raw = await call<string>('getMediaDiagnostics')
+  if (!raw) return null
+  try {
+    const v = JSON.parse(raw)
+    return v && typeof v === 'object' ? (v as NativeScanDiagnostics) : null
+  } catch { return null }
+}
+
+/** Fresh MediaStore scan. Uses the detailed scanMediaStore bridge when available. */
+export async function nativeScanMedia(kind: 'audio' | 'video'): Promise<NativeScanResult> {
+  if (hasNative('scanMediaStore')) {
+    const raw = await call<string>('scanMediaStore', kind)
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        const v = JSON.parse(raw)
+        const items = Array.isArray(v?.items) ? (v.items as NativeMediaItem[]) : []
+        return {
+          items,
+          error: typeof v?.error === 'string' ? v.error : '',
+          diagnostics: v?.diagnostics && typeof v.diagnostics === 'object' ? (v.diagnostics as NativeScanDiagnostics) : null,
+        }
+      } catch { /* fall through */ }
+    }
+  }
+  // Older shell without scanMediaStore
+  const items = parseList(await call<string | NativeMediaItem[]>('queryMediaStore', kind))
+  return { items, error: items.length ? '' : 'empty', diagnostics: null }
+}
 export const nativePickTree = async (): Promise<{ name: string; uri: string } | null> => {
   const n = getNative()
   if (!n || typeof n.pickDocumentTree !== 'function') return null

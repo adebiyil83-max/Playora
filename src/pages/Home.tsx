@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useStore, DASHBOARD_WIDGETS } from '../store'
 import { useNavigate } from 'react-router-dom'
+import { formatTime } from '../utils/format'
 import { Play, Music2, Video as VideoIcon, Plus, Car, Search, Archive, Wifi, Moon, Sparkles, Settings2, ArrowUp, ArrowDown, EyeOff, RotateCcw, ListMusic, X } from 'lucide-react'
 
 const WIDGET_LABELS: Record<string, string> = {
@@ -29,7 +30,11 @@ export default function Home() {
 
   const currentTrack = tracks.find(t => t.id === player.currentTrackId) || null
   const recentTracks = [...tracks].sort((a, b) => (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0)).slice(0, 8)
-  const recentVideos = [...videos].sort((a, b) => (b.lastWatchedAt || 0) - (a.lastWatchedAt || 0)).slice(0, 6)
+  // Continue Watching: unfinished videos that were started, newest first.
+  const recentVideos = videos
+    .filter(v => !v.watched && (v.position || 0) > 2 && !!v.lastWatchedAt)
+    .sort((a, b) => (b.lastWatchedAt || 0) - (a.lastWatchedAt || 0))
+    .slice(0, 8)
   const favTracks = tracks.filter(t => t.favorite).slice(0, 8)
   const recentAdded = [...tracks].sort((a, b) => b.addedAt - a.addedAt).slice(0, 8)
 
@@ -79,14 +84,25 @@ export default function Home() {
       </Section>
     )
     if (id === 'continue') return (
-      <Section key={id} title="Continue watching" empty={recentVideos.length === 0 ? 'No videos watched yet' : null}>
+      <Section key={id} title="Continue watching" empty={recentVideos.length === 0 ? 'No unfinished videos yet. Start a video and it will appear here.' : null}>
         <div className="grid">
-          {recentVideos.map(v => (
-            <div key={v.id} className="card media-card" onClick={() => { playVideo(v.id); navigate('/video/' + v.id) }}>
-              <div className="media-thumb" style={{ aspectRatio: '16/9' }}>{v.thumbnail ? <img src={v.thumbnail} alt="" /> : <span style={{ fontSize: 24 }}>▶</span>}<div className="play-overlay"><Play size={28} color="white" /></div></div>
-              <div className="media-info"><div className="media-title">{v.name}</div><div className="media-sub">{v.watched ? 'Watched' : v.position > 0 ? 'Resume at ' + Math.floor(v.position) + 's' : 'Not started'}</div></div>
-            </div>
-          ))}
+          {recentVideos.map(v => {
+            const pct = v.duration > 0 ? Math.min(100, ((v.position || 0) / v.duration) * 100) : 0
+            return (
+              <div key={v.id} className="card media-card" onClick={() => { playVideo(v.id); navigate('/video/' + v.id) }}>
+                <div className="media-thumb vp-card-thumb" style={{ aspectRatio: '16/9' }}>
+                  {v.thumbnail ? <img src={v.thumbnail} alt={v.name} loading="lazy" /> : <div className="thumb-fallback"><VideoIcon size={26} color="#e879f9" /></div>}
+                  <div className="play-overlay"><Play size={28} color="white" /></div>
+                  {v.duration > 0 && <span style={{ position: 'absolute', right: 6, bottom: 8, background: 'rgba(0,0,0,.78)', color: '#fff', fontSize: 11, padding: '1px 6px', borderRadius: 6 }}>{formatTime(v.duration)}</span>}
+                  <span className="vp-card-progress"><span style={{ width: pct + '%' }} /></span>
+                </div>
+                <div className="media-info">
+                  <div className="media-title">{v.name}</div>
+                  <div className="media-sub">Resume at {formatTime(v.position || 0)}{v.duration > 0 ? ` of ${formatTime(v.duration)}` : ''}</div>
+                </div>
+              </div>
+            )
+          })}
         </div>
       </Section>
     )

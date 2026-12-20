@@ -30,6 +30,19 @@ interface PlayoraNativeBridge {
   // Turn a content:// URI into a URL that the WebView can play (for example a local proxy URL).
   getMediaStreamUrl?(uri: string): Promise<string> | string
 
+  // Android: fresh MediaStore scan. Returns JSON { items, error, diagnostics }.
+  // error is "permission", "empty" or "". diagnostics lists volumes, row counts and errors.
+  scanMediaStore?(kind: 'audio' | 'video'): Promise<string> | string
+
+  // Android: permission state, volumes and loopback server port as JSON.
+  getMediaDiagnostics?(): Promise<string> | string
+
+  // Android: real thumbnail for a content URI as a data:image/jpeg;base64 URL (or null).
+  getMediaThumbnail?(uri: string): Promise<string | null> | string | null
+
+  // Android: open this app's system settings page (for blocked permissions).
+  openAppSettings?(): void
+
   // Home-screen widget state: { title, artist, album, isPlaying, cover, queueLength } as JSON.
   updateWidget?(payload: string): void
 
@@ -55,6 +68,11 @@ interface NativeMediaItem {
   size?: number
   mime?: string
   lastModified?: number
+  url?: string        // playable URL (loopback HTTP server for content:// URIs)
+  width?: number
+  height?: number
+  bucket?: string      // folder / album bucket name
+  thumbnail?: string   // data URL thumbnail
 }
 ```
 

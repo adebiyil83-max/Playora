@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { importNativeMedia, nativeMediaSupported } from '../utils/nativeMedia'
+import { getNativeScanState, importNativeMedia, nativeMediaSupported } from '../utils/nativeMedia'
 
 export default function MediaAutoScanner() {
   const running = useRef(false)
@@ -10,13 +10,15 @@ export default function MediaAutoScanner() {
     if (running.current) return
     // throttle: at most once every 30s
     if (Date.now() - lastRun.current < 30000) return
+    // If the user refused permission, wait for a manual Rescan (no repeated dialogs).
+    if (getNativeScanState().permissionDenied) return
     running.current = true
     lastRun.current = Date.now()
-    try { await importNativeMedia('all') } catch {} finally { running.current = false }
+    try { await importNativeMedia('all') } catch { /* status is kept in the scan state */ } finally { running.current = false }
   }
 
   useEffect(() => {
-    // initial scan on mount
+    // initial scan on mount: detects music and videos that already exist on the phone
     void scan()
     const onVis = () => { if (document.visibilityState === 'visible') void scan() }
     document.addEventListener('visibilitychange', onVis)
