@@ -1,6 +1,7 @@
 // Subtitle parsing, title detection and OpenSubtitles.com API client.
 // OpenSubtitles REST API v1: https://opensubtitles.stoplight.io/docs/opensubtitles-api
-// A free API key is required (consumer key from an opensubtitles.com account).
+// Requests go through the PLAYORA subtitle proxy. The OpenSubtitles Api-Key lives only on
+// that server (Worker secret) and is never stored in the app or the APK.
 import { getNative, httpGetText, httpRequest } from './native'
 
 export interface Cue { start: number; end: number; text: string }
@@ -270,8 +271,20 @@ export function extractEmbeddedSubtitles(url: string): Promise<EmbeddedTrack[]> 
 // OpenSubtitles.com REST API v1
 // ---------------------------------------------------------------------------
 
-const OS_BASE = 'https://api.opensubtitles.com/api/v1'
-const OS_UA = 'PLAYORA v4.4.0'
+const OS_UA = 'PLAYORA v4.5.0'
+/** Public PLAYORA subtitle proxy. It adds the OpenSubtitles Api-Key on the server. */
+export const DEFAULT_SUBTITLE_PROXY_URL = 'https://playora-subtitles-proxy-g8xetw-preview.freebuff.site'
+export const SUBTITLE_LANGUAGES: { code: string; label: string }[] = [
+  { code: 'en', label: 'English' }, { code: 'fr', label: 'French' }, { code: 'es', label: 'Spanish' },
+  { code: 'de', label: 'German' }, { code: 'pt', label: 'Portuguese' }, { code: 'it', label: 'Italian' },
+  { code: 'ar', label: 'Arabic' }, { code: 'hi', label: 'Hindi' }, { code: 'ru', label: 'Russian' },
+  { code: 'zh', label: 'Chinese' }, { code: 'ja', label: 'Japanese' }, { code: 'ko', label: 'Korean' },
+  { code: 'nl', label: 'Dutch' }, { code: 'tr', label: 'Turkish' }, { code: 'pl', label: 'Polish' },
+  { code: 'sv', label: 'Swedish' }, { code: 'id', label: 'Indonesian' }, { code: 'vi', label: 'Vietnamese' },
+  { code: 'uk', label: 'Ukrainian' }, { code: 'ro', label: 'Romanian' }, { code: 'el', label: 'Greek' },
+  { code: 'he', label: 'Hebrew' }, { code: 'cs', label: 'Czech' }, { code: 'da', label: 'Danish' },
+  { code: 'fi', label: 'Finnish' }, { code: 'no', label: 'Norwegian' }, { code: 'hu', label: 'Hungarian' },
+]
 
 const LANGUAGE_NAMES: Record<string, string> = {
   en: 'English', fr: 'French', es: 'Spanish', de: 'German', pt: 'Portuguese', it: 'Italian', ar: 'Arabic',
@@ -309,9 +322,7 @@ export interface OnlineSubtitle {
 }
 
 export interface OnlineSearchParams {
-  /** Personal OpenSubtitles API key. Not needed when proxyUrl is set. */
-  apiKey?: string
-  /** Optional PLAYORA subtitle proxy base URL. The proxy adds the Api-Key on the server. */
+  /** Optional override for the PLAYORA subtitle proxy base URL. */
   proxyUrl?: string
   query: string
   languages?: string
@@ -327,45 +338,63 @@ export interface OnlineSearchParams {
 const searchCache = new Map<string, { at: number; results: OnlineSubtitle[] }>()
 const searchInflight = new Map<string, Promise<{ results: OnlineSubtitle[]; error?: string }>>()
 const downloadCache = new Map<number, { text: string; fileName?: string }>()
-const loginCache = new Map<string, { token: string; at: number }>()
 const SEARCH_TTL_MS = 5 * 60 * 1000
-const LOGIN_TTL_MS = 20 * 60 * 60 * 1000
-const NEED_CREDENTIALS = 'OpenSubtitles needs an API key. Add a free key in Settings → Subtitles & lyrics (or set the PLAYORA subtitle proxy URL).'
 
-function osBase(proxyUrl?: string): string {
+type OsContext = 'search' | 'download' | 'login' | 'proxy'
+
+/** The app always talks to a proxy. The OpenSubtitles Api-Key is added on the server. */
+export function osBase(proxyUrl?: string): string {
   const p = (proxyUrl || '').trim().replace(/\/+$/, '')
-  return p || OS_BASE
+  return p || DEFAULT_SUBTITLE_PROXY_URL
 }
 
-function usingProxy(proxyUrl?: string): boolean {
-  return !!(proxyUrl || '').trim()
-}
-
-function osHeaders(apiKey: string | undefined, proxyUrl: string | undefined, token?: string): Record<string, string> {
+function osHeaders(token?: string): Record<string, string> {
   const h: Record<string, string> = { 'User-Agent': OS_UA, 'Accept': 'application/json', 'Content-Type': 'application/json' }
-  // No API key is built into the app. Without a proxy the user's own key is sent from this device;
-  // with a proxy the server adds the Api-Key header.
-  if (!usingProxy(proxyUrl)) h['Api-Key'] = (apiKey || '').trim()
   if (token) h['Authorization'] = 'Bearer ' + token
   return h
 }
 
-function missingCredentials(apiKey?: string, proxyUrl?: string): boolean {
-  return !usingProxy(proxyUrl) && !(apiKey || '').trim()
-}
-
-function osErrorMessage(status: number, body: string, fallback: string): string {
+function osErrorMessage(status: number, body: string, fallback: string, context: OsContext = 'search'): string {
   let msg = fallback
-  try { const j = JSON.parse(body); if (j && j.message) msg = String(j.message) } catch { /* ignore */ }
-  if (status === 0) return msg || 'OpenSubtitles could not be reached. Check your internet connection.'
-  if (status === 401 || status === 403) return 'OpenSubtitles refused the request. Check your API key, or your username and password in Settings.'
+  let code = ''
+  try {
+    const j = JSON.parse(body)
+    if (j && j.message) msg = String(j.message)
+    if (j && j.code) code = String(j.code)
+  } catch { /* ignore */ }
+  if (code === 'login_failed' || code === 'server_not_configured') {
+    if (code === 'login_failed') return 'OpenSubtitles did not accept your username or password. Check your account details in Settings → Subtitles & lyrics.'
+    return 'The subtitle server is not configured for OpenSubtitles yet.'
+  }
+  if (status === 0) return msg || 'OpenSubtitles could not be reached. Check your internet connection and try again.'
+  if (status === 503) return 'Online subtitle search is not set up on the subtitle server yet.'
   if (status === 429) return 'OpenSubtitles rate limit reached. Wait a minute and try again.'
+  if (status === 407) return 'OpenSubtitles download limit reached. Wait for the daily quota to reset, or connect your OpenSubtitles account in Settings → Subtitles & lyrics.'
+  if (status === 406) return 'OpenSubtitles could not give a download link for this subtitle. Try another result.'
+  if (status === 401 || status === 403) {
+    if (context === 'login') return 'OpenSubtitles did not accept your username or password. Check your account details in Settings → Subtitles & lyrics.'
+    if (context === 'download') return 'OpenSubtitles needs a logged-in account for this download. Connect your OpenSubtitles account in Settings → Subtitles & lyrics, or choose another result.'
+    return 'OpenSubtitles refused the request. The subtitle server key may be invalid or has no access.'
+  }
   return msg
 }
 
-/** Search OpenSubtitles.com. Requires an API key, or a PLAYORA proxy that adds the key on the server. */
+/** Check that the PLAYORA subtitle proxy is online and has its OpenSubtitles key. */
+export async function checkSubtitleProxy(proxyUrl?: string): Promise<{ ok: boolean; keyConfigured: boolean; error?: string }> {
+  const base = osBase(proxyUrl)
+  const res = await httpRequest('GET', base + '/health', { 'Accept': 'application/json' })
+  if (res.status < 200 || res.status >= 300) {
+    return { ok: false, keyConfigured: false, error: res.error || 'The subtitle server is not available. Check your internet connection.' }
+  }
+  let j: any = null
+  try { j = JSON.parse(res.body) } catch { /* ignore */ }
+  if (!j || !j.ok) return { ok: false, keyConfigured: false, error: 'The subtitle server sent an unexpected answer.' }
+  if (!j.keyConfigured) return { ok: false, keyConfigured: false, error: 'The subtitle server has no OpenSubtitles API key yet.' }
+  return { ok: true, keyConfigured: true }
+}
+
+/** Search OpenSubtitles.com through the PLAYORA subtitle proxy. */
 export async function searchOpenSubtitles(p: OnlineSearchParams): Promise<{ results: OnlineSubtitle[]; error?: string }> {
-  if (missingCredentials(p.apiKey, p.proxyUrl)) return { results: [], error: NEED_CREDENTIALS }
   const query = p.query.trim()
   if (!query) return { results: [], error: 'Enter a movie or series name.' }
   const base = osBase(p.proxyUrl)
@@ -388,9 +417,10 @@ export async function searchOpenSubtitles(p: OnlineSearchParams): Promise<{ resu
     }
     q.set('order_by', 'download_count')
     q.set('order_direction', 'desc')
-    const res = await httpRequest('GET', base + '/subtitles?' + q.toString(), osHeaders(p.apiKey, p.proxyUrl))
+    q.set('per_page', '25')
+    const res = await httpRequest('GET', base + '/subtitles?' + q.toString(), osHeaders())
     if (res.status < 200 || res.status >= 300) {
-      return { results: [], error: osErrorMessage(res.status, res.body, res.error || 'OpenSubtitles search failed.') }
+      return { results: [], error: osErrorMessage(res.status, res.body, res.error || 'OpenSubtitles search failed.', 'search') }
     }
     try {
       const json = JSON.parse(res.body)
@@ -439,60 +469,44 @@ export async function searchOpenSubtitles(p: OnlineSearchParams): Promise<{ resu
   try { return await job } finally { searchInflight.delete(cacheKey) }
 }
 
-async function osLogin(apiKey: string | undefined, proxyUrl: string | undefined, username: string, password: string): Promise<string | undefined> {
-  if (!username.trim() || !password) return undefined
-  const base = osBase(proxyUrl)
-  const key = [base, username.trim()].join('|')
-  const cached = loginCache.get(key)
-  if (cached && Date.now() - cached.at < LOGIN_TTL_MS) return cached.token
-  const res = await httpRequest('POST', base + '/login', osHeaders(apiKey, proxyUrl), JSON.stringify({ username: username.trim(), password }))
-  if (res.status < 200 || res.status >= 300) return undefined
-  try {
-    const j = JSON.parse(res.body)
-    const token = j && j.token
-    if (typeof token === 'string' && token) {
-      loginCache.set(key, { token, at: Date.now() })
-      return token
-    }
-    return undefined
-  } catch { return undefined }
-}
-
-/** Download one subtitle file from OpenSubtitles and return its text (SRT, ASS, SSA, VTT...). */
+/**
+ * Download one subtitle file through the PLAYORA subtitle proxy and return its text.
+ * The proxy calls OpenSubtitles /download, fetches the temporary file link, and sends back
+ * the subtitle text. The optional OpenSubtitles account is used for the account quota; it
+ * is sent only in this request and is never stored on the proxy.
+ */
 export async function downloadOpenSubtitle(opts: {
-  apiKey?: string; proxyUrl?: string; username?: string; password?: string; fileId: number
-}): Promise<{ text?: string; fileName?: string; error?: string }> {
-  if (missingCredentials(opts.apiKey, opts.proxyUrl)) return { error: NEED_CREDENTIALS }
+  proxyUrl?: string; username?: string; password?: string; fileId: number
+}): Promise<{ text?: string; fileName?: string; remaining?: number; message?: string; error?: string }> {
   const cached = downloadCache.get(opts.fileId)
   if (cached) return { text: cached.text, fileName: cached.fileName }
   const base = osBase(opts.proxyUrl)
-  const token = opts.username && opts.password ? await osLogin(opts.apiKey, opts.proxyUrl, opts.username, opts.password) : undefined
-  const res = await httpRequest('POST', base + '/download', osHeaders(opts.apiKey, opts.proxyUrl, token), JSON.stringify({ file_id: opts.fileId }))
+  const username = (opts.username || '').trim()
+  const password = opts.password || ''
+  const payload: Record<string, unknown> = { file_id: opts.fileId }
+  if (username && password) { payload.username = username; payload.password = password }
+  const res = await httpRequest('POST', base + '/subtitle', osHeaders(), JSON.stringify(payload))
   if (res.status < 200 || res.status >= 300) {
-    let msg = res.error || 'OpenSubtitles download failed.'
-    try { const j = JSON.parse(res.body); if (j && j.message) msg = String(j.message) } catch { /* ignore */ }
-    if (res.status === 406) msg = 'This subtitle cannot be downloaded now. Try another result, or check your daily download limit.'
-    if (res.status === 407) msg = 'OpenSubtitles download limit reached. Try again later or use another result.'
-    if (res.status === 401 || res.status === 403) msg = 'OpenSubtitles needs a logged-in account for this download. Add your username and password in Settings.'
-    if (res.status === 429) msg = 'OpenSubtitles rate limit reached. Wait a minute and try again.'
-    return { error: msg }
+    let context: OsContext = 'download'
+    try {
+      const j = JSON.parse(res.body)
+      if (j && j.code === 'login_failed') context = 'login'
+    } catch { /* ignore */ }
+    return { error: osErrorMessage(res.status, res.body, res.error || 'OpenSubtitles download failed.', context) }
   }
-  let link = ''
-  let fileName = ''
-  try {
-    const j = JSON.parse(res.body)
-    link = String((j && j.link) || '')
-    fileName = String((j && (j.file_name || j.fileName)) || '')
-  } catch { /* ignore */ }
-  if (!link) return { error: 'OpenSubtitles did not return a download link.' }
-  const file = await httpRequest('GET', link, { 'User-Agent': OS_UA })
-  if (file.status < 200 || file.status >= 300 || !file.body) {
-    return { error: 'The subtitle file could not be downloaded.' }
+  let j: any = null
+  try { j = JSON.parse(res.body) } catch { /* ignore */ }
+  const text = j && typeof j.text === 'string' ? j.text : ''
+  if (!text) return { error: 'OpenSubtitles did not return subtitle text.' }
+  if (text.length > 3000000) return { error: 'The subtitle file is too large.' }
+  const got = {
+    text,
+    fileName: j.fileName ? String(j.fileName) : undefined,
+    remaining: typeof j.remaining === 'number' ? j.remaining : undefined,
+    message: j.message ? String(j.message) : undefined,
   }
-  if (file.body.length > 3000000) return { error: 'The subtitle file is too large.' }
-  const got = { text: file.body, fileName: fileName || undefined }
   if (downloadCache.size >= 8) downloadCache.clear()
-  downloadCache.set(opts.fileId, got)
+  downloadCache.set(opts.fileId, { text: got.text, fileName: got.fileName })
   return got
 }
 

@@ -52,6 +52,8 @@ import DeviceOnboarding from './components/DeviceOnboarding'
 import MediaAutoScanner from './components/MediaAutoScanner'
 import Scheduler from './components/Scheduler'
 import FloatingVideo from './components/FloatingVideo'
+import Favourites from './pages/Favourites'
+import FolderPage from './pages/FolderPage'
 import { ensureDefaultProfile } from './utils/userProfiles'
 
 export default function App() {
@@ -140,6 +142,8 @@ export default function App() {
                 <Route path="/music" element={<Music />} />
                 <Route path="/videos" element={<Videos />} />
                 <Route path="/playlists" element={<Playlists />} />
+                <Route path="/favourites" element={<Favourites />} />
+                <Route path="/folders/:key" element={<FolderPage />} />
                 <Route path="/settings" element={<Settings />} />
                 {routes}
                 <Route path="*" element={<Navigate to="/" replace />} />

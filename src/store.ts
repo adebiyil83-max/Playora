@@ -668,6 +668,9 @@ export const useStore = create<AppState>()(
         settings.gestures = { ...current.settings.gestures, ...((p.settings || {}).gestures || {}) }
         settings.videoColour = { ...current.settings.videoColour, ...((p.settings || {}).videoColour || {}) }
         settings.subtitlePrefs = { ...current.settings.subtitlePrefs, ...((p.settings || {}).subtitlePrefs || {}) }
+        // Online subtitles now use the PLAYORA subtitle server. A key saved by an older
+        // version on this device is no longer needed, so clear it.
+        settings.opensubtitlesApiKey = ''
         // Brand refresh: the old purple default becomes the new PLAYORA green.
         if (!settings.accent || (settings.accent as string) === 'purple') settings.accent = 'green'
         if (!Array.isArray(settings.dashboardWidgets) || !settings.dashboardWidgets.length) settings.dashboardWidgets = [...DASHBOARD_WIDGETS]

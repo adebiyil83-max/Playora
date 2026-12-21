@@ -256,12 +256,12 @@ export interface AppSettings {
   videoColour: { brightness: number; contrast: number; saturation: number; hue: number }
   subtitlePrefs: { fontSize: number; position: 'bottom' | 'top' | 'center'; background: boolean; color: string }
   videoAudioOffsetMs: number
-  /** OpenSubtitles.com REST API key (from a free account). Used inside the video player. */
+  /** Legacy field, cleared on load. The OpenSubtitles API key lives only on the PLAYORA subtitle server. */
   opensubtitlesApiKey: string
-  /** Optional OpenSubtitles account. Some downloads require a logged-in account. */
+  /** Optional OpenSubtitles account. Used for the account download quota. Stored on this device only. */
   opensubtitlesUsername: string
   opensubtitlesPassword: string
-  /** Optional PLAYORA subtitle proxy base URL. The proxy adds the OpenSubtitles Api-Key on the server. */
+  /** Optional override for the PLAYORA subtitle proxy base URL. The proxy adds the OpenSubtitles Api-Key on the server. */
   opensubtitlesProxyUrl: string
   /** Preferred subtitle search language (ISO 639-1, for example en). */
   subtitleSearchLanguage: string

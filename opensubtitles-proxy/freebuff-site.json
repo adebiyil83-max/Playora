@@ -1,0 +1,7 @@
+{
+  "compatibilityDate": "2025-01-01",
+  "entrypoint": "worker.js",
+  "modules": [
+    { "name": "worker.js", "type": "esm", "path": "worker.js" }
+  ]
+}

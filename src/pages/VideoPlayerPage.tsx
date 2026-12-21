@@ -13,7 +13,7 @@ import {
 import {
   parseSubtitle, detectMediaName, subtitleLanguageOf, extractEmbeddedSubtitles, searchOpenSubtitles,
   downloadOpenSubtitle, fetchSubtitleText, loadSubtitleChoice, saveSubtitleChoice,
-  getDownloadedSubtitles, saveDownloadedSubtitle,
+  getDownloadedSubtitles, saveDownloadedSubtitle, SUBTITLE_LANGUAGES,
   type Cue, type EmbeddedTrack, type SubtitleChoice, type OnlineSubtitle, type DownloadedSubtitle,
 } from '../utils/subtitles'
 import {
@@ -297,6 +297,16 @@ export default function VideoPlayerPage() {
       setShowControls(true)
       scheduleHide()
     }
+  }
+  /** Close the floating player panel (subtitles, speed, audio...) and drop its reference. */
+  const closePanel = () => {
+    panelRef.current = null
+    setPanel(null)
+  }
+  const nudgeSubOffset = (delta: number) => {
+    const cur = useStore.getState().settings.subtitleOffset || 0
+    setSettings({ subtitleOffset: Math.round((cur + delta) * 10) / 10 })
+    bump()
   }
 
   // One place for Play/Pause commands. Every control (button, double tap, notification,
@@ -1044,7 +1054,6 @@ export default function VideoPlayerPage() {
       if (h) { hash = h; setFileHash(h) }
     }
     const res = await searchOpenSubtitles({
-      apiKey: settings.opensubtitlesApiKey || '',
       proxyUrl: settings.opensubtitlesProxyUrl || '',
       query: onlineQuery,
       languages: onlineLang,
@@ -1065,7 +1074,6 @@ export default function VideoPlayerPage() {
     setOnlineDownloading(item.fileId)
     setOnlineError('')
     const res = await downloadOpenSubtitle({
-      apiKey: settings.opensubtitlesApiKey || '',
       proxyUrl: settings.opensubtitlesProxyUrl || '',
       username: settings.opensubtitlesUsername || '',
       password: settings.opensubtitlesPassword || '',
@@ -1083,9 +1091,10 @@ export default function VideoPlayerPage() {
     const list = saveDownloadedSubtitle(video.id, { name, language: lang, text: res.text })
     setDownloadedSubs(list)
     applySubtitleChoice({ kind: 'inline', name, text: res.text, language: lang })
-    setSubNotice(`Subtitle downloaded and loaded: ${name}`)
+    setSubNotice(`Subtitle downloaded and loaded: ${name}${typeof res.remaining === 'number' ? ` · ${res.remaining} downloads left today` : ''}`)
     setOnlineResults([])
     setOnlineOpen(false)
+    closePanel()
     bump()
   }
 
@@ -1214,6 +1223,14 @@ export default function VideoPlayerPage() {
   const processTap = (region: Side) => {
     // Locked: a tap only reveals the unlock button, so touches cannot interrupt playback.
     if (lockedRef.current) { setShowControls(true); scheduleHide(); return }
+    // A tap on the video outside a floating panel closes the panel without pausing or seeking.
+    if (panelRef.current) {
+      closePanel()
+      clearHide()
+      if (playingRef.current) setShowControls(false)
+      else setShowControls(true)
+      return
+    }
     const now = Date.now()
     const prev = lastTapRef.current
     if (prev && now - prev.time < 320 && prev.region === region) {
@@ -1392,88 +1409,75 @@ export default function VideoPlayerPage() {
         )}
         {panel === 'cc' && (
           <div className="vp-cc-panel">
-            <div className="vp-panel-row">
+            <div className="vp-sub-head">
               <span className="vp-panel-title">Subtitles</span>
-              <button type="button" className={'vp-chip' + (!activeSub ? ' active' : '')} onClick={() => { chooseSubtitleByKey('off'); bump() }}>OFF</button>
-              <button type="button" className={'vp-chip' + (activeSub ? ' active' : '')} onClick={() => {
-                if (activeSub) return
-                const first = allSubOptions[0]
-                if (first) { applySubtitleChoice(first.choice); setSubNotice('') } else { setSubNotice('No subtitle track found yet. Search Online Subtitles or Load Subtitle File.') }
-                bump()
-              }}>ON</button>
-              {embeddedLoading && <span className="vp-panel-note">Checking embedded subtitles…</span>}
+              <div className="vp-sub-toggle">
+                <button type="button" className={'vp-chip' + (!activeSub ? ' active' : '')} onClick={() => { chooseSubtitleByKey('off'); bump() }}>Off</button>
+                <button type="button" className={'vp-chip' + (activeSub ? ' active' : '')} onClick={() => {
+                  if (activeSub) return
+                  const first = allSubOptions[0]
+                  if (first) { applySubtitleChoice(first.choice); setSubNotice('') } else if (!onlineOpen) toggleOnlineSearch()
+                  bump()
+                }}>On</button>
+              </div>
+              <button type="button" className="vp-sub-close" onClick={() => { closePanel(); bump() }} aria-label="Close subtitle panel" title="Close"><X size={15} /></button>
             </div>
-            <div className="vp-panel-row" style={{ marginTop: 6, flexWrap: 'wrap' }}>
+            {embeddedLoading && allSubOptions.length === 0 ? (
+              <div className="vp-panel-note">Checking embedded subtitles…</div>
+            ) : allSubOptions.length > 0 ? (
+              <select className="vp-select vp-sub-track" value={activeSubKey} onChange={e => { chooseSubtitleByKey(e.target.value); setSubNotice(''); bump() }} aria-label="Subtitle track">
+                <option value="off">No subtitles</option>
+                {allSubOptions.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}
+              </select>
+            ) : (
+              <div className="vp-panel-note">No embedded or local subtitle tracks. Search online or load a file.</div>
+            )}
+            <div className="vp-sub-actions">
               <button type="button" className={'vp-chip' + (onlineOpen ? ' active' : '')} onClick={toggleOnlineSearch}>
-                <Globe size={12} style={{ verticalAlign: 'middle' }} /> Search Online Subtitles
+                <Globe size={12} style={{ verticalAlign: 'middle' }} /> Online search
               </button>
-              <label className="vp-chip" style={{ cursor: 'pointer', position: 'relative' }}>
-                Load Subtitle File
+              <label className="vp-chip vp-file-btn">
+                Load file
                 <input type="file" accept=".srt,.vtt,.ass,.ssa,.txt" style={{ position: 'absolute', opacity: 0, width: 0, height: 0, pointerEvents: 'none' }} onChange={(e) => { handleSubtitleFile(e); bump() }} />
               </label>
             </div>
-            <div className="vp-panel-row" style={{ marginTop: 6, flexWrap: 'wrap' }}>
-              <span className="vp-panel-title">Select Subtitle Track</span>
-              {allSubOptions.length > 0 ? allSubOptions.map(o => (
-                <button key={o.key} type="button" className={'vp-chip' + (activeSubKey === o.key ? ' active' : '')} onClick={() => { applySubtitleChoice(o.choice); setSubNotice(''); bump() }}>{o.label}</button>
-              )) : (!embeddedLoading && (
-                <span className="vp-panel-note">No embedded or local subtitle track found. Search online or load a subtitle file.</span>
-              ))}
-            </div>
-            {subNotice && <div className="vp-panel-note" style={{ marginTop: 5, color: '#f0abfc' }}>{subNotice}</div>}
+            {subNotice && <div className="vp-panel-note vp-sub-notice">{subNotice}</div>}
             {onlineOpen && (
               <div className="vp-online-search">
-                {!settings.opensubtitlesApiKey && !settings.opensubtitlesProxyUrl && (
-                  <div className="vp-panel-note" style={{ marginBottom: 6 }}>
-                    An OpenSubtitles API key (or a PLAYORA subtitle proxy URL) is needed for online search. Add it in Settings → Subtitles &amp; lyrics. You can still load a subtitle file above.
-                  </div>
-                )}
-                {onlineDetected && (
-                  <div className="vp-panel-note" style={{ marginBottom: 5 }}>Detected from file name: <strong>{onlineDetected}</strong>. Correct the fields below if needed, then press Search.</div>
-                )}
-                <div className="vp-panel-row" style={{ flexWrap: 'wrap' }}>
+                <div className="vp-sub-search-row">
                   <input className="vp-input" placeholder="Movie or series name" value={onlineQuery} onChange={e => setOnlineQuery(e.target.value)} aria-label="Subtitle search title" />
-                  <input className="vp-input" style={{ width: 76 }} type="number" min={1900} max={2035} placeholder="Year" value={onlineYear} onChange={e => setOnlineYear(e.target.value)} aria-label="Release year" />
-                  <select className="vp-select" value={onlineLang} onChange={e => setOnlineLang(e.target.value)} aria-label="Subtitle language">
-                    <option value="en">English</option><option value="fr">French</option><option value="es">Spanish</option><option value="de">German</option>
-                    <option value="pt">Portuguese</option><option value="it">Italian</option><option value="ar">Arabic</option><option value="hi">Hindi</option>
-                    <option value="ru">Russian</option><option value="zh">Chinese</option><option value="ja">Japanese</option><option value="ko">Korean</option>
-                    <option value="nl">Dutch</option><option value="tr">Turkish</option><option value="pl">Polish</option><option value="sv">Swedish</option>
-                  </select>
+                  <input className="vp-input vp-year" type="number" min={1900} max={2035} placeholder="Year" value={onlineYear} onChange={e => setOnlineYear(e.target.value)} aria-label="Release year" />
                 </div>
-                <div className="vp-panel-row" style={{ marginTop: 5, flexWrap: 'wrap' }}>
-                  <label className="vp-panel-note" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                    <input type="checkbox" checked={onlineSeries} onChange={e => setOnlineSeries(e.target.checked)} /> Series / episode
-                  </label>
+                <div className="vp-sub-search-row">
+                  <select className="vp-select" value={onlineLang} onChange={e => setOnlineLang(e.target.value)} aria-label="Subtitle language">
+                    {SUBTITLE_LANGUAGES.map(l => <option key={l.code} value={l.code}>{l.label}</option>)}
+                  </select>
+                  <label className="vp-panel-note vp-check"><input type="checkbox" checked={onlineSeries} onChange={e => setOnlineSeries(e.target.checked)} /> TV episode</label>
                   {onlineSeries && (
                     <>
-                      <input className="vp-input" style={{ width: 66 }} type="number" min={1} placeholder="S" value={onlineSeason} onChange={e => setOnlineSeason(e.target.value)} aria-label="Season" />
-                      <input className="vp-input" style={{ width: 66 }} type="number" min={1} placeholder="E" value={onlineEpisode} onChange={e => setOnlineEpisode(e.target.value)} aria-label="Episode" />
+                      <input className="vp-input vp-ep" type="number" min={1} placeholder="S" value={onlineSeason} onChange={e => setOnlineSeason(e.target.value)} aria-label="Season" />
+                      <input className="vp-input vp-ep" type="number" min={1} placeholder="E" value={onlineEpisode} onChange={e => setOnlineEpisode(e.target.value)} aria-label="Episode" />
                     </>
                   )}
-                  <button type="button" className="vp-chip active" disabled={onlineBusy || !onlineQuery.trim()} onClick={() => void runOnlineSearch()}>
+                  <button type="button" className="vp-chip active vp-search-btn" disabled={onlineBusy || !onlineQuery.trim()} onClick={() => void runOnlineSearch()}>
                     <Search size={12} style={{ verticalAlign: 'middle' }} /> {onlineBusy ? 'Searching…' : 'Search'}
                   </button>
                 </div>
-                <div className="vp-panel-note" style={{ marginTop: 4 }}>
-                  {fileHash
-                    ? 'File hash and size are ready. Search uses the hash, title, season, episode, year and language for better matches.'
-                    : 'Search uses the title, season, episode, year and language. On Android the app also reads the file hash of the video for better matches.'}
-                </div>
-                {onlineError && <div className="vp-panel-note" style={{ marginTop: 5, color: '#fca5a5' }}>{onlineError}</div>}
+                {onlineDetected && <div className="vp-panel-note" title="Title detected from the file name. You can edit it above.">{onlineDetected}</div>}
+                {onlineError && <div className="vp-panel-note vp-msg-error">{onlineError}</div>}
                 {onlineResults.length > 0 && (
                   <div className="vp-online-results">
-                    <div className="vp-panel-note" style={{ marginBottom: 4 }}>{onlineResults.length} subtitles found. Tap one to download and load it.</div>
+                    <div className="vp-panel-note">Tap a subtitle to download and use it now.</div>
                     {onlineResults.slice(0, 20).map(r => (
-                      <button key={r.id} type="button" className="vp-result" disabled={onlineDownloading !== null} onClick={() => void downloadOnline(r)} style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2, textAlign: 'left' }}>
-                        <span style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                      <button key={r.id} type="button" className="vp-result" disabled={onlineDownloading !== null} onClick={() => void downloadOnline(r)}>
+                        <span className="vp-result-top">
                           <span className="vp-result-lang">{r.language}</span>
-                          {r.hearingImpaired && <span className="vp-chip" style={{ padding: '1px 6px', fontSize: 10 }}>HI</span>}
-                          {r.hashMatch && <span className="vp-chip" style={{ padding: '1px 6px', fontSize: 10 }}>Exact file</span>}
+                          {r.hearingImpaired && <span className="vp-result-tag">HI</span>}
+                          {r.hashMatch && <span className="vp-result-tag">Exact file</span>}
                           <span className="vp-result-name">{r.fileName}</span>
                         </span>
                         <span className="vp-result-meta">
-                          {r.release ? r.release + ' · ' : ''}{r.provider} · {r.format}{r.uploadDate ? ' · ' + r.uploadDate.slice(0, 10) : ''} · {onlineDownloading === r.fileId ? 'Downloading…' : `${r.downloads} downloads`} <Download size={11} style={{ verticalAlign: 'middle' }} />
+                          {r.release ? r.release + ' · ' : ''}{r.format}{r.uploadDate ? ' · ' + r.uploadDate.slice(0, 10) : ''} · {onlineDownloading === r.fileId ? 'Downloading…' : `${r.downloads} downloads`} <Download size={11} style={{ verticalAlign: 'middle' }} />
                         </span>
                       </button>
                     ))}
@@ -1481,7 +1485,7 @@ export default function VideoPlayerPage() {
                 )}
               </div>
             )}
-            <div className="vp-panel-row" style={{ marginTop: 6, flexWrap: 'wrap' }}>
+            <div className="vp-sub-style">
               <span className="vp-panel-title">Style</span>
               <button type="button" className="vp-chip" onClick={() => setSettings({ subtitlePrefs: { ...sp, fontSize: Math.max(12, sp.fontSize - 2) } })} aria-label="Smaller subtitles">A-</button>
               <span className="vp-panel-note">{sp.fontSize}px</span>
@@ -1491,7 +1495,13 @@ export default function VideoPlayerPage() {
               ))}
               <button type="button" className={'vp-chip' + (sp.position === 'top' ? ' active' : '')} onClick={() => setSettings({ subtitlePrefs: { ...sp, position: sp.position === 'top' ? 'bottom' : 'top' } })}>Pos: {sp.position}</button>
               <button type="button" className={'vp-chip' + (sp.background ? ' active' : '')} onClick={() => setSettings({ subtitlePrefs: { ...sp, background: !sp.background } })}>Background</button>
-              <button type="button" className="vp-chip" onClick={() => { openPanel('subsync') }}>Sync {((settings.subtitleOffset || 0) >= 0 ? '+' : '') + (settings.subtitleOffset || 0).toFixed(1)}s</button>
+            </div>
+            <div className="vp-sub-style">
+              <span className="vp-panel-title">Sync</span>
+              <button type="button" className="vp-chip" onClick={() => nudgeSubOffset(-0.5)}>-0.5s</button>
+              <span className="vp-panel-value">{((settings.subtitleOffset || 0) >= 0 ? '+' : '') + (settings.subtitleOffset || 0).toFixed(1)}s</span>
+              <button type="button" className="vp-chip" onClick={() => nudgeSubOffset(0.5)}>+0.5s</button>
+              <button type="button" className="vp-chip" onClick={() => { setSettings({ subtitleOffset: 0 }); bump() }}>Reset</button>
             </div>
           </div>
         )}
@@ -1516,9 +1526,9 @@ export default function VideoPlayerPage() {
         {panel === 'subsync' && (
           <div className="vp-panel-row">
             <span className="vp-panel-title">Subtitle sync</span>
-            <button type="button" className="vp-chip" onClick={() => { const cur = useStore.getState().settings.subtitleOffset || 0; setSettings({ subtitleOffset: Math.round((cur - 0.5) * 10) / 10 }); bump() }}>-0.5s</button>
+            <button type="button" className="vp-chip" onClick={() => nudgeSubOffset(-0.5)}>-0.5s</button>
             <span className="vp-panel-value">{((settings.subtitleOffset || 0) >= 0 ? '+' : '') + (settings.subtitleOffset || 0).toFixed(1)}s</span>
-            <button type="button" className="vp-chip" onClick={() => { const cur = useStore.getState().settings.subtitleOffset || 0; setSettings({ subtitleOffset: Math.round((cur + 0.5) * 10) / 10 }); bump() }}>+0.5s</button>
+            <button type="button" className="vp-chip" onClick={() => nudgeSubOffset(0.5)}>+0.5s</button>
             <button type="button" className="vp-chip" onClick={() => { setSettings({ subtitleOffset: 0 }); bump() }}>Reset</button>
           </div>
         )}
@@ -1545,7 +1555,7 @@ export default function VideoPlayerPage() {
           flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative',
           filter: `brightness(${Math.max(0.05, (nightMode ? Math.max(0.4, vc.brightness * 0.6) : vc.brightness) * brightness)}) contrast(${vc.contrast}) saturate(${vc.saturation}) hue-rotate(${vc.hue}deg)`,
           background: cinema ? '#000' : undefined,
-          touchAction: 'none', userSelect: 'none',
+          touchAction: panel ? 'pan-y' : 'none', userSelect: 'none',
         }}
         onClick={onSurfaceClick}
         onMouseMove={() => { if (!lockedRef.current && showControlsRef.current) bump() }}
@@ -1709,7 +1719,6 @@ export default function VideoPlayerPage() {
                 <div className="vp-ab-note">A-B loop: A {formatTime(abA)}{abB !== null ? ' → B ' + formatTime(abB) : ' · tap A-B Repeat again to set B'}</div>
               )}
               {captureMsg && <div className="vp-ab-note">{captureMsg}</div>}
-              {renderPanel()}
             </div>
 
             {/* BOTTOM: full-width timeline + main controls */}
@@ -1768,6 +1777,9 @@ export default function VideoPlayerPage() {
             </div>
           </>
         )}
+
+        {/* Floating compact panel (subtitles, speed, audio...). It stays over the video, not over the whole screen. */}
+        {showControls && !locked && panel && renderPanel()}
 
         {showInfo && (
           <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.7)', zIndex: 40, display: 'grid', placeItems: 'center' }} data-player-ui onClick={(e) => { e.stopPropagation(); setShowInfo(false) }}>
