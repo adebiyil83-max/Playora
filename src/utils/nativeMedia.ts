@@ -275,6 +275,7 @@ async function doImport(kind: 'audio' | 'video' | 'all', userInitiated: boolean)
       if (existing) {
         const patch: Partial<Track> = {}
         if (url && existing.url !== url) patch.url = url
+        if (item.uri && existing.uri !== item.uri) patch.uri = item.uri
         if (!existing.duration && item.duration) patch.duration = item.duration
         if (Object.keys(patch).length) audioUpdates.set(existing.id, patch)
         continue
@@ -303,6 +304,7 @@ async function doImport(kind: 'audio' | 'video' | 'all', userInitiated: boolean)
         favorite: false,
         source: 'device',
         fileId: fid,
+        uri: item.uri,
         rootId: NATIVE_ROOT_ID,
         path: item.path || fileName,
         fileName,
@@ -315,7 +317,8 @@ async function doImport(kind: 'audio' | 'video' | 'all', userInitiated: boolean)
       const existing = existingVideos.get(fid)
       if (existing) {
         const patch: Partial<VideoItem> = {}
-        if (url && existing.url !== url) patch.url = url
+        if (url && existing.url !== url && !existing.isPrivate) patch.url = url
+        if (item.uri && existing.uri !== item.uri) patch.uri = item.uri
         if (!existing.duration && item.duration) patch.duration = item.duration
         if (!existing.width && item.width) { patch.width = item.width; patch.height = item.height || existing.height }
         if (!existing.size && item.size) patch.size = item.size
@@ -356,6 +359,7 @@ async function doImport(kind: 'audio' | 'video' | 'all', userInitiated: boolean)
         availableSubtitles: sidecars,
         source: 'device',
         fileId: fid,
+        uri: item.uri,
         rootId: NATIVE_ROOT_ID,
         path: item.path || fileName,
         fileName,

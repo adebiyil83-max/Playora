@@ -15,6 +15,8 @@ export interface Track {
   favorite: boolean
   source?: 'picked' | 'device'
   fileId?: string
+  /** Android MediaStore content URI (used for share, rename, delete, convert and private folder). */
+  uri?: string
   rootId?: string
   path?: string
   fileName?: string
@@ -44,6 +46,10 @@ export interface VideoItem {
   subtitleUrl: string | null
   source?: 'picked' | 'device'
   fileId?: string
+  /** Android MediaStore content URI (used for share, rename, delete, convert and private folder). */
+  uri?: string
+  /** True when the file was moved to PLAYORA's app-private storage. */
+  isPrivate?: boolean
   rootId?: string
   path?: string
   fileName?: string
@@ -79,6 +85,8 @@ export interface Playlist {
   id: string
   name: string
   trackIds: string[]
+  /** Videos added to this playlist from the video file menu. */
+  videoIds?: string[]
   createdAt: number
   updatedAt: number
   artwork?: string | null
@@ -253,7 +261,9 @@ export interface AppSettings {
   bottomNav: string[]
   playerControls: string[]
   gestures: { swipeSeek: boolean; doubleTapPlay: boolean; longPressFav: boolean }
-  videoColour: { brightness: number; contrast: number; saturation: number; hue: number }
+  videoColour: { brightness: number; contrast: number; saturation: number; hue: number; sharpness: number; warmth: number }
+  /** Extra Web Audio gain above 100% volume. 0 = normal, 1 = 200% (double gain). */
+  volumeBoost: number
   subtitlePrefs: { fontSize: number; position: 'bottom' | 'top' | 'center'; background: boolean; color: string }
   videoAudioOffsetMs: number
   /** Legacy field, cleared on load. The OpenSubtitles API key lives only on the PLAYORA subtitle server. */
@@ -265,6 +275,10 @@ export interface AppSettings {
   opensubtitlesProxyUrl: string
   /** Preferred subtitle search language (ISO 639-1, for example en). */
   subtitleSearchLanguage: string
+  /** Optional OpenAI-compatible AI service for Pro AI Translate. Set in hidden Developer options only. */
+  aiEndpoint: string
+  aiApiKey: string
+  aiModel: string
 }
 
 export interface PlayerState {

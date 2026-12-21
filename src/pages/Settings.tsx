@@ -29,8 +29,17 @@ export default function Settings() {
   const filesRef = useRef<HTMLInputElement>(null)
   const [proxyCheck, setProxyCheck] = useState<{ ok: boolean; checking: boolean; error?: string }>({ ok: false, checking: true })
   const [proxyCheckTick, setProxyCheckTick] = useState(0)
-  const [showProxyAdvanced, setShowProxyAdvanced] = useState(false)
+  const [showDev, setShowDev] = useState(false)
+  const devTaps = useRef(0)
   const subtitleProxyUrl = settings.opensubtitlesProxyUrl || ''
+  const tapVersion = () => {
+    devTaps.current += 1
+    if (devTaps.current >= 5) {
+      devTaps.current = 0
+      setShowDev(true)
+      window.setTimeout(() => { document.getElementById('developer-options')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, 60)
+    }
+  }
 
   useEffect(() => {
     let alive = true
@@ -246,30 +255,15 @@ export default function Settings() {
           <div style={{ fontSize: 11, color: 'var(--fg-muted)', lineHeight: 1.5, marginBottom: 8 }}>
             Search and download subtitles in the video player. PLAYORA uses its own subtitle server; the OpenSubtitles API key is kept on that server and is never stored in this app or the APK. OpenSubtitles gives the key a daily download quota (100 downloads per day for this key when it was tested).
           </div>
-          <div style={{ fontSize: 11, color: 'var(--fg-muted)', lineHeight: 1.5, marginBottom: 8 }}>
-            Optional: connect your OpenSubtitles account. The username and password stay on this device and are sent only when you download a subtitle. An account can give you your own download quota.
-          </div>
-          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-            <input className="input" style={{ maxWidth: 180 }} placeholder="OpenSubtitles username" value={settings.opensubtitlesUsername || ''} onChange={e => setSettings({ opensubtitlesUsername: e.target.value.trim() })} aria-label="OpenSubtitles username" autoComplete="off" />
-            <input className="input" type="password" style={{ maxWidth: 180 }} placeholder="OpenSubtitles password" value={settings.opensubtitlesPassword || ''} onChange={e => setSettings({ opensubtitlesPassword: e.target.value })} aria-label="OpenSubtitles password" autoComplete="off" />
-          </div>
           <div className="row" style={{ gap: 8, marginTop: 8 }}>
-            <label style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Default subtitle language</label>
-            <select className="select" style={{ width: 170 }} value={settings.subtitleSearchLanguage || 'en'} onChange={e => setSettings({ subtitleSearchLanguage: e.target.value })} aria-label="Default subtitle search language">
+            <label style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Subtitle language</label>
+            <select className="select" style={{ width: 170 }} value={settings.subtitleSearchLanguage || 'en'} onChange={e => setSettings({ subtitleSearchLanguage: e.target.value })} aria-label="Preferred subtitle language">
               {SUBTITLE_LANGUAGES.map(l => <option key={l.code} value={l.code}>{l.label}</option>)}
             </select>
           </div>
-          <button type="button" className="btn btn-ghost" style={{ padding: '4px 0', fontSize: 11, marginTop: 8, color: 'var(--fg-muted)' }} onClick={() => setShowProxyAdvanced(v => !v)} aria-expanded={showProxyAdvanced}>
-            {showProxyAdvanced ? 'Hide' : 'Advanced:'} subtitle server address
-          </button>
-          {showProxyAdvanced && (
-            <div style={{ marginTop: 6 }}>
-              <input className="input" style={{ maxWidth: 460, width: '100%' }} placeholder={DEFAULT_SUBTITLE_PROXY_URL} value={settings.opensubtitlesProxyUrl || ''} onChange={e => setSettings({ opensubtitlesProxyUrl: e.target.value.trim() })} aria-label="Subtitle server address" autoComplete="off" />
-              <div style={{ fontSize: 11, color: 'var(--fg-muted)', lineHeight: 1.5, marginTop: 4 }}>
-                Leave empty to use the built-in PLAYORA subtitle server shown in the placeholder. A custom server must accept /health, /subtitles and /subtitle and add the OpenSubtitles Api-Key itself. No API key is entered in this app.
-              </div>
-            </div>
-          )}
+          <div style={{ fontSize: 11, color: 'var(--fg-muted)', lineHeight: 1.5, marginTop: 8 }}>
+            This is the language PLAYORA uses first when you search for subtitles in the video player. Subtitle account and server details are kept out of ordinary settings. Developers can open them from About (tap Version 5 times).
+          </div>
         </div>
         <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)', fontSize: 11, color: 'var(--fg-muted)', lineHeight: 1.6 }}>
           Subtitle style, position and sync can also be changed inside the video player (CC and Sub Sync). Embedded subtitles are detected automatically from MKV, MP4 and WebM files on Android. Lyrics come from LRCLIB (free, no key).
@@ -418,9 +412,45 @@ export default function Settings() {
         <h3 style={{ marginBottom: 8 }}>About</h3>
         <Row label="App"><span>PLAYORA</span></Row>
         <Row label="Tagline"><span>Music. Videos. Your World.</span></Row>
-        <Row label="Version"><span>4.4.0</span></Row>
+        <Row label="Version">
+          <button type="button" className="btn btn-ghost" style={{ padding: '4px 10px', fontSize: 12 }} onClick={tapVersion} aria-label="Version 4.6.0">4.6.0</button>
+        </Row>
         <Row label="Platform"><span>Android app (WebView) and web</span></Row>
       </div>
+
+      {showDev && (
+        <div className="card" style={{ marginTop: 16, borderColor: 'var(--accent)' }} id="developer-options">
+          <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8, flexWrap: 'wrap', gap: 8 }}>
+            <h3 style={{ margin: 0 }}>Developer options</h3>
+            <button type="button" className="btn btn-ghost" style={{ padding: '5px 10px', fontSize: 12 }} onClick={() => setShowDev(false)}>Lock</button>
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--fg-muted)', lineHeight: 1.5, marginBottom: 10 }}>
+            Hidden configuration for subtitle account and AI services. Values stay on this device only. Passwords and keys use hidden fields. Do not share this screen.
+          </div>
+          <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>OpenSubtitles account (optional)</div>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+            <input className="input" style={{ maxWidth: 200 }} placeholder="OpenSubtitles username" value={settings.opensubtitlesUsername || ''} onChange={e => setSettings({ opensubtitlesUsername: e.target.value.trim() })} aria-label="OpenSubtitles username" autoComplete="off" />
+            <input className="input" type="password" style={{ maxWidth: 200 }} placeholder="OpenSubtitles password" value={settings.opensubtitlesPassword || ''} onChange={e => setSettings({ opensubtitlesPassword: e.target.value })} aria-label="OpenSubtitles password" autoComplete="off" />
+          </div>
+          <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>Subtitle server</div>
+          <input className="input" style={{ maxWidth: 480, width: '100%', marginBottom: 4 }} placeholder={DEFAULT_SUBTITLE_PROXY_URL} value={settings.opensubtitlesProxyUrl || ''} onChange={e => setSettings({ opensubtitlesProxyUrl: e.target.value.trim() })} aria-label="Subtitle server address" autoComplete="off" />
+          <div style={{ fontSize: 11, color: 'var(--fg-muted)', lineHeight: 1.5, marginBottom: 12 }}>
+            Leave empty to use the built-in PLAYORA subtitle server. A custom server must accept /health, /subtitles and /subtitle and add the OpenSubtitles Api-Key itself. No API key is stored in this app.
+          </div>
+          <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>AI service for Pro AI Translate</div>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+            <input className="input" style={{ maxWidth: 300 }} placeholder="Endpoint (OpenAI compatible)" value={settings.aiEndpoint || ''} onChange={e => setSettings({ aiEndpoint: e.target.value.trim() })} aria-label="AI service endpoint" autoComplete="off" />
+            <input className="input" style={{ maxWidth: 180 }} placeholder="Model" value={settings.aiModel || ''} onChange={e => setSettings({ aiModel: e.target.value.trim() })} aria-label="AI model" autoComplete="off" />
+            <input className="input" type="password" style={{ maxWidth: 220 }} placeholder="API key (not needed for localhost)" value={settings.aiApiKey || ''} onChange={e => setSettings({ aiApiKey: e.target.value.trim() })} aria-label="AI service API key" autoComplete="off" />
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--fg-muted)', lineHeight: 1.5 }}>
+            Pro AI Translate sends subtitle lines to this service. A paid AI service may charge for those requests. AI Generate is not part of this build because it needs audio or video upload and a speech-to-text service.
+          </div>
+          <div style={{ marginTop: 10 }}>
+            <button type="button" className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => setSettings({ opensubtitlesUsername: '', opensubtitlesPassword: '', aiApiKey: '' })}>Clear stored account and AI key</button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

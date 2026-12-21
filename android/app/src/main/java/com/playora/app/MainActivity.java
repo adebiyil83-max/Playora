@@ -18,7 +18,9 @@ import android.content.res.Configuration;
 import android.database.ContentObserver;
 import android.graphics.drawable.Icon;
 import android.media.AudioManager;
+import android.media.MediaCodec;
 import android.media.MediaExtractor;
+import android.media.MediaMuxer;
 import android.media.MediaFormat;
 import android.util.Rational;
 import java.io.BufferedReader;
@@ -889,6 +891,80 @@ public class MainActivity extends AppCompatActivity {
         out.flush();
     }
 
+    /** Serves files from PLAYORA's app-private folder (locked videos). Only this app's loopback port can read them. */
+    private void handlePrivateMedia(OutputStream out, String method, String target, String range) {
+        FileInputStream fis = null;
+        try {
+            String name = null;
+            int q = target.indexOf('?');
+            if (q >= 0) {
+                for (String kv : target.substring(q + 1).split("&")) {
+                    int eq = kv.indexOf('=');
+                    if (eq > 0 && kv.substring(0, eq).equals("name")) {
+                        name = URLDecoder.decode(kv.substring(eq + 1), "UTF-8");
+                        break;
+                    }
+                }
+            }
+            File dir = new File(getFilesDir(), "private");
+            File f = name == null || name.isEmpty() ? null : new File(dir, name);
+            if (f == null || !f.exists() || !f.isFile() || !f.getCanonicalPath().startsWith(dir.getCanonicalPath() + File.separator)) {
+                writeHttp(out, 404, "Not Found", "Content-Length: 0\r\n", null);
+                return;
+            }
+            long total = f.length();
+            fis = new FileInputStream(f);
+            long start = 0;
+            long end = total > 0 ? total - 1 : 0;
+            boolean partial = false;
+            if (range != null && range.toLowerCase(Locale.US).startsWith("bytes=")) {
+                String r = range.substring(6).trim();
+                int comma = r.indexOf(',');
+                if (comma >= 0) r = r.substring(0, comma);
+                int dash = r.indexOf('-');
+                if (dash >= 0) {
+                    try {
+                        String s1 = r.substring(0, dash).trim();
+                        String s2 = r.substring(dash + 1).trim();
+                        if (s1.isEmpty()) {
+                            long suffix = s2.isEmpty() ? total : Long.parseLong(s2);
+                            start = Math.max(0, total - suffix);
+                        } else start = Long.parseLong(s1);
+                        if (!s2.isEmpty()) end = Math.min(end, Long.parseLong(s2));
+                        partial = true;
+                    } catch (Exception e) { start = 0; end = total > 0 ? total - 1 : 0; partial = false; }
+                }
+                if (partial && (start < 0 || start >= total || end < start)) {
+                    writeHttp(out, 416, "Range Not Satisfiable", "Content-Range: bytes */" + total + "\r\nContent-Length: 0\r\n", null);
+                    return;
+                }
+            }
+            long length = total > 0 ? (end - start + 1) : 0;
+            StringBuilder headers = new StringBuilder();
+            headers.append("Content-Type: ").append(guessMime(f.getName())).append("\r\n");
+            headers.append("Content-Length: ").append(length).append("\r\n");
+            headers.append("Accept-Ranges: bytes\r\nCache-Control: no-store\r\n");
+            if (partial) headers.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(total).append("\r\n");
+            writeHttp(out, partial ? 206 : 200, partial ? "Partial Content" : "OK", headers.toString(), null);
+            if (!"HEAD".equalsIgnoreCase(method) && length > 0) {
+                try { fis.getChannel().position(start); } catch (Exception e) { }
+                byte[] buf = new byte[64 * 1024];
+                long remaining = length;
+                while (remaining > 0) {
+                    int n = fis.read(buf, 0, (int) Math.min(buf.length, remaining));
+                    if (n <= 0) break;
+                    out.write(buf, 0, n);
+                    remaining -= n;
+                }
+                out.flush();
+            }
+        } catch (Exception e) {
+            // client disconnected
+        } finally {
+            try { if (fis != null) fis.close(); } catch (Exception e) { }
+        }
+    }
+
     private void handleMediaClient(Socket sock) {
         ParcelFileDescriptor pfd = null;
         FileInputStream fis = null;
@@ -911,6 +987,11 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
 
+            if (target.startsWith("/private")) {
+                handlePrivateMedia(out, method, target, range);
+                sock.close();
+                return;
+            }
             String uriParam = null;
             int q = target.indexOf('?');
             if (q >= 0) {
@@ -1595,7 +1676,7 @@ public class MainActivity extends AppCompatActivity {
                     int o;
                     if ("landscape".equals(mode)) o = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
                     else if ("portrait".equals(mode)) o = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
-                    else if ("auto".equals(mode)) o = ActivityInfo.SCREEN_ORIENTATION_USER;
+                    else if ("auto".equals(mode)) o = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR;
                     else o = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
                     setRequestedOrientation(o);
                     Log.i(TAG, "orientation mode=" + mode);
@@ -1815,12 +1896,387 @@ public class MainActivity extends AppCompatActivity {
                 Log.w(TAG, "updateWidget failed", t);
             }
         }
+
+        /** File actions: share, delete, rename, move to private storage, extract audio, trim, tags. */
+        @JavascriptInterface
+        public void startFileAction(final String payloadJson, final String requestId) {
+            final String rid = requestId == null ? "" : requestId;
+            try {
+                bgPool.execute(() -> {
+                    String json;
+                    try {
+                        long t0 = System.currentTimeMillis();
+                        json = performFileAction(payloadJson);
+                        Log.i(TAG, "file action done in " + (System.currentTimeMillis() - t0) + " ms");
+                    } catch (Throwable t) {
+                        Log.e(TAG, "file action failed", t);
+                        json = fileJson(false, t.getClass().getSimpleName() + ": " + t.getMessage(), null, null, null, null);
+                    }
+                    evalJs("window.__playoraFileResult && window.__playoraFileResult("
+                            + JSONObject.quote(rid) + ", " + JSONObject.quote(json) + ")");
+                });
+            } catch (Throwable t) {
+                Log.e(TAG, "could not start file action", t);
+                evalJs("window.__playoraFileResult && window.__playoraFileResult("
+                        + JSONObject.quote(rid) + ", " + JSONObject.quote(fileJson(false, "busy", null, null, null, null)) + ")");
+            }
+        }
     }
 
     /**
      * OpenSubtitles movie hash: sum of the first and last 64 KiB as little-endian 64-bit
      * numbers, printed as 16 hex digits. File size goes with it (moviebytesize).
      */
+    private static String fileJson(boolean ok, String error, String name, String message, String url, String path) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("ok", ok);
+            if (error != null) o.put("error", error);
+            if (name != null) o.put("name", name);
+            if (message != null) o.put("message", message);
+            if (url != null) o.put("url", url);
+            if (path != null) o.put("path", path);
+        } catch (Exception e) { }
+        return o.toString();
+    }
+
+    private static String safeFileName(String raw, String fallback) {
+        String n = raw == null ? "" : raw.replaceAll("[^A-Za-z0-9._ ()-]", "_").trim();
+        if (n.isEmpty()) n = fallback;
+        return n;
+    }
+
+    private String performFileAction(String payloadJson) {
+        try {
+            JSONObject p = new JSONObject(payloadJson == null || payloadJson.isEmpty() ? "{}" : payloadJson);
+            String action = p.optString("action", "");
+            if ("share".equals(action)) return actionShare(p);
+            if ("delete".equals(action)) return actionDelete(p);
+            if ("rename".equals(action)) return actionRename(p);
+            if ("private".equals(action)) return actionPrivate(p);
+            if ("convertAudio".equals(action)) return actionConvertAudio(p);
+            if ("trim".equals(action)) return actionTrim(p);
+            if ("metadata".equals(action)) return actionMetadata(p);
+            return fileJson(false, "Unknown file action.", null, null, null, null);
+        } catch (Throwable t) {
+            Log.e(TAG, "performFileAction failed", t);
+            return fileJson(false, t.getClass().getSimpleName() + ": " + t.getMessage(), null, null, null, null);
+        }
+    }
+
+    private String actionShare(JSONObject p) {
+        final Uri uri = Uri.parse(p.optString("uri", ""));
+        final String name = p.optString("name", "file");
+        String mime = p.optString("mime", "");
+        if (mime.isEmpty()) { try { mime = getContentResolver().getType(uri); } catch (Throwable t) { mime = ""; } }
+        final String mimeFinal = (mime == null || mime.isEmpty()) ? "*/*" : mime;
+        runOnUiThread(() -> {
+            try {
+                Intent send = new Intent(Intent.ACTION_SEND);
+                send.setType(mimeFinal);
+                send.putExtra(Intent.EXTRA_STREAM, uri);
+                send.putExtra(Intent.EXTRA_SUBJECT, name);
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(send, "Share " + name));
+            } catch (Throwable t) {
+                Log.w(TAG, "share failed", t);
+            }
+        });
+        return fileJson(true, null, name, "Share sheet opened.", null, null);
+    }
+
+    private String actionDelete(JSONObject p) {
+        Uri uri = Uri.parse(p.optString("uri", ""));
+        try {
+            int n = getContentResolver().delete(uri, null, null);
+            if (n > 0) return fileJson(true, null, p.optString("name", ""), "Deleted.", null, null);
+            return fileJson(false, "Android did not delete the file. It may be protected by another app or on a read-only card.", null, null, null, null);
+        } catch (Throwable t) {
+            return fileJson(false, "Android did not delete the file: " + t.getMessage(), null, null, null, null);
+        }
+    }
+
+    private String actionRename(JSONObject p) {
+        Uri uri = Uri.parse(p.optString("uri", ""));
+        String name = safeFileName(p.optString("name", ""), "file");
+        try {
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+            int n = getContentResolver().update(uri, cv, null, null);
+            if (n > 0) return fileJson(true, null, name, "Renamed.", null, null);
+        } catch (Throwable t) {
+            Log.w(TAG, "MediaStore rename failed: " + t.getMessage());
+        }
+        // Older Android versions: rename the real file when the path is available.
+        try {
+            Cursor c = getContentResolver().query(uri, new String[]{ MediaStore.MediaColumns.DATA }, null, null, null);
+            String path = null;
+            if (c != null) {
+                if (c.moveToFirst()) { int idx = c.getColumnIndex(MediaStore.MediaColumns.DATA); if (idx >= 0) path = c.getString(idx); }
+                c.close();
+            }
+            if (path != null && !path.isEmpty()) {
+                File src = new File(path);
+                File dst = new File(src.getParentFile(), name);
+                if (src.exists() && src.renameTo(dst)) {
+                    ContentValues cv = new ContentValues();
+                    cv.put(MediaStore.MediaColumns.DATA, dst.getAbsolutePath());
+                    cv.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+                    try { getContentResolver().update(uri, cv, null, null); } catch (Throwable t) { }
+                    return fileJson(true, null, name, "Renamed.", null, null);
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "file rename failed: " + t.getMessage());
+        }
+        return fileJson(false, "Android did not rename the file.", null, null, null, null);
+    }
+
+    private String actionPrivate(JSONObject p) {
+        Uri uri = Uri.parse(p.optString("uri", ""));
+        String name = safeFileName(p.optString("name", ""), "video.mp4");
+        File dir = new File(getFilesDir(), "private");
+        if (!dir.exists() && !dir.mkdirs()) return fileJson(false, "PLAYORA could not open its private folder.", null, null, null, null);
+        File dest = new File(dir, name);
+        int seq = 1;
+        while (dest.exists()) {
+            int dot = name.lastIndexOf('.');
+            String base = dot > 0 ? name.substring(0, dot) : name;
+            String ext = dot > 0 ? name.substring(dot) : "";
+            dest = new File(dir, base + "-" + (++seq) + ext);
+        }
+        InputStream in = null;
+        FileOutputStream fos = null;
+        try {
+            in = getContentResolver().openInputStream(uri);
+            if (in == null) return fileJson(false, "The file could not be read.", null, null, null, null);
+            fos = new FileOutputStream(dest);
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+            fos.flush();
+            fos.close(); fos = null;
+            in.close(); in = null;
+        } catch (Throwable t) {
+            try { if (fos != null) fos.close(); } catch (Throwable t2) { }
+            try { if (in != null) in.close(); } catch (Throwable t2) { }
+            dest.delete();
+            return fileJson(false, "The file could not be copied to private storage: " + t.getMessage(), null, null, null, null);
+        }
+        // Remove the original from shared storage so other apps can no longer see it.
+        boolean removed = false;
+        try { removed = getContentResolver().delete(uri, null, null) > 0; } catch (Throwable t) { Log.w(TAG, "private delete failed: " + t.getMessage()); }
+        if (!removed) {
+            try {
+                Cursor c = getContentResolver().query(uri, new String[]{ MediaStore.MediaColumns.DATA }, null, null, null);
+                if (c != null) {
+                    if (c.moveToFirst()) { int idx = c.getColumnIndex(MediaStore.MediaColumns.DATA); if (idx >= 0) { File orig = new File(c.getString(idx)); if (orig.exists()) removed = orig.delete(); } }
+                    c.close();
+                }
+            } catch (Throwable t) { Log.w(TAG, "private original remove failed: " + t.getMessage()); }
+        }
+        if (!removed) {
+            dest.delete();
+            return fileJson(false, "PLAYORA could not remove the original file, so it was not locked. The file is still in its old place.", null, null, null, null);
+        }
+        ensureMediaServer();
+        String url = null;
+        try {
+            if (mediaPort > 0) url = "http://127.0.0.1:" + mediaPort + "/private?name=" + URLEncoder.encode(dest.getName(), "UTF-8");
+        } catch (Throwable t) { }
+        return fileJson(true, null, dest.getName(), "Moved to private storage.", url, "PLAYORA private storage/" + dest.getName());
+    }
+
+    private String actionConvertAudio(JSONObject p) {
+        Uri uri = Uri.parse(p.optString("uri", ""));
+        String raw = safeFileName(p.optString("name", ""), "audio.mp4");
+        int dot = raw.lastIndexOf('.');
+        String base = dot > 0 ? raw.substring(0, dot) : raw;
+        MediaExtractor ex = null;
+        MediaMuxer mux = null;
+        File tmp = null;
+        try {
+            ex = new MediaExtractor();
+            ex.setDataSource(this, uri, null);
+            int track = -1;
+            MediaFormat fmt = null;
+            for (int i = 0; i < ex.getTrackCount(); i++) {
+                MediaFormat f = ex.getTrackFormat(i);
+                String m = f.getString(MediaFormat.KEY_MIME);
+                if (m != null && m.startsWith("audio/")) { track = i; fmt = f; break; }
+            }
+            if (track < 0 || fmt == null) { ex.release(); ex = null; return fileJson(false, "This video has no audio track.", null, null, null, null); }
+            String srcMime = fmt.getString(MediaFormat.KEY_MIME);
+            ex.selectTrack(track);
+            tmp = new File(getCacheDir(), "playora-audio-" + System.currentTimeMillis() + ".m4a");
+            mux = new MediaMuxer(tmp.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            int outTrack = mux.addTrack(fmt);
+            mux.start();
+            ByteBuffer buf = ByteBuffer.allocate(512 * 1024);
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            int count = 0;
+            while (true) {
+                int size = ex.readSampleData(buf, 0);
+                if (size < 0) break;
+                long time = ex.getSampleTime();
+                if (time < 0) break;
+                info.offset = 0; info.size = size; info.presentationTimeUs = time;
+                info.flags = (ex.getSampleFlags() & MediaExtractor.SAMPLE_FLAG_SYNC) != 0 ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
+                mux.writeSampleData(outTrack, buf, info);
+                count++;
+                if (!ex.advance()) break;
+            }
+            mux.stop();
+            mux.release();
+            mux = null;
+            ex.release();
+            ex = null;
+            if (count == 0) { tmp.delete(); return fileJson(false, "No audio data was found in this video.", null, null, null, null); }
+            String outName = base + ".m4a";
+            boolean saved = saveToMediaStore(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, outName, "audio/mp4", "Music/PLAYORA", tmp);
+            tmp.delete();
+            if (!saved) return fileJson(false, "Android could not save the audio file.", null, null, null, null);
+            String m = "audio/mpeg".equals(srcMime)
+                    ? "The video audio track is MP3. It was saved as " + outName + " in Music/PLAYORA."
+                    : "Audio extracted to " + outName + " in Music/PLAYORA. The audio was copied without re-encoding (" + (srcMime == null ? "original codec" : srcMime.replace("audio/", "").toUpperCase()) + ").";
+            return fileJson(true, null, outName, m, null, null);
+        } catch (Throwable t) {
+            Log.e(TAG, "convert audio failed", t);
+            return fileJson(false, "Audio extraction failed: " + t.getMessage(), null, null, null, null);
+        } finally {
+            try { if (mux != null) { mux.stop(); mux.release(); } } catch (Throwable t) { }
+            try { if (ex != null) ex.release(); } catch (Throwable t) { }
+            try { if (tmp != null && tmp.exists()) tmp.delete(); } catch (Throwable t) { }
+        }
+    }
+
+    private String actionTrim(JSONObject p) {
+        Uri uri = Uri.parse(p.optString("uri", ""));
+        long startUs = Math.max(0, p.optLong("startMs", 0)) * 1000L;
+        long endUs = Math.max(0, p.optLong("endMs", 0)) * 1000L;
+        String raw = safeFileName(p.optString("name", ""), "video.mp4");
+        int dot = raw.lastIndexOf('.');
+        String base = dot > 0 ? raw.substring(0, dot) : raw;
+        if (endUs > 0 && endUs <= startUs) return fileJson(false, "The end time must be after the start time.", null, null, null, null);
+        MediaExtractor ex = null;
+        MediaMuxer mux = null;
+        File tmp = null;
+        try {
+            ex = new MediaExtractor();
+            ex.setDataSource(this, uri, null);
+            int n = ex.getTrackCount();
+            int[] map = new int[n];
+            boolean[] isVideo = new boolean[n];
+            for (int i = 0; i < n; i++) map[i] = -1;
+            tmp = new File(getCacheDir(), "playora-trim-" + System.currentTimeMillis() + ".mp4");
+            mux = new MediaMuxer(tmp.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            boolean any = false;
+            for (int i = 0; i < n; i++) {
+                MediaFormat f = ex.getTrackFormat(i);
+                String m = f.getString(MediaFormat.KEY_MIME);
+                if (m == null) continue;
+                boolean v = m.startsWith("video/");
+                boolean a = m.startsWith("audio/");
+                if (!v && !a) continue;
+                map[i] = mux.addTrack(f);
+                isVideo[i] = v;
+                any = true;
+            }
+            if (!any) { ex.release(); ex = null; mux.release(); mux = null; tmp.delete(); return fileJson(false, "No video or audio track was found in this file.", null, null, null, null); }
+            for (int i = 0; i < n; i++) if (map[i] >= 0) ex.selectTrack(i);
+            mux.start();
+            ByteBuffer buf = ByteBuffer.allocate(1024 * 1024);
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            boolean videoStarted = false;
+            int count = 0;
+            while (true) {
+                int tr = ex.getSampleTrackIndex();
+                if (tr < 0) break;
+                long t = ex.getSampleTime();
+                if (t < 0) break;
+                if (t < startUs) { if (!ex.advance()) break; continue; }
+                if (endUs > 0 && t > endUs) break;
+                if (map[tr] >= 0) {
+                    boolean key = (ex.getSampleFlags() & MediaExtractor.SAMPLE_FLAG_SYNC) != 0;
+                    if (isVideo[tr] && !videoStarted && !key) { if (!ex.advance()) break; continue; }
+                    int size = ex.readSampleData(buf, 0);
+                    if (size > 0) {
+                        info.offset = 0; info.size = size; info.presentationTimeUs = t;
+                        info.flags = key ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
+                        try {
+                            mux.writeSampleData(map[tr], buf, info);
+                            count++;
+                            if (isVideo[tr]) videoStarted = true;
+                        } catch (Throwable we) { Log.w(TAG, "trim write skipped: " + we.getMessage()); }
+                    }
+                }
+                if (!ex.advance()) break;
+            }
+            mux.stop();
+            mux.release();
+            mux = null;
+            ex.release();
+            ex = null;
+            if (count == 0) { tmp.delete(); return fileJson(false, "The selected range has no video data.", null, null, null, null); }
+            String outName = base + "-trim.mp4";
+            boolean saved = saveToMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, outName, "video/mp4", "Movies/PLAYORA", tmp);
+            tmp.delete();
+            if (!saved) return fileJson(false, "Android could not save the trimmed video.", null, null, null, null);
+            return fileJson(true, null, outName, "Trimmed copy saved as " + outName + " in Movies/PLAYORA. The original file is unchanged. Refresh the library in Settings to see the new file in Videos.", null, null);
+        } catch (Throwable t) {
+            Log.e(TAG, "trim failed", t);
+            return fileJson(false, "Trim failed: " + t.getMessage(), null, null, null, null);
+        } finally {
+            try { if (mux != null) { mux.stop(); mux.release(); } } catch (Throwable t) { }
+            try { if (ex != null) ex.release(); } catch (Throwable t) { }
+            try { if (tmp != null && tmp.exists()) tmp.delete(); } catch (Throwable t) { }
+        }
+    }
+
+    private String actionMetadata(JSONObject p) {
+        Uri uri = Uri.parse(p.optString("uri", ""));
+        try {
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.Audio.Media.TITLE, p.optString("title", ""));
+            cv.put(MediaStore.Audio.Media.ARTIST, p.optString("artist", ""));
+            cv.put(MediaStore.Audio.Media.ALBUM, p.optString("album", ""));
+            int n = getContentResolver().update(uri, cv, null, null);
+            if (n > 0) return fileJson(true, null, null, "Song information saved.", null, null);
+            return fileJson(false, "Android did not allow the tag change. The song information was updated in PLAYORA only.", null, null, null, null);
+        } catch (Throwable t) {
+            return fileJson(false, "Android did not allow the tag change: " + t.getMessage(), null, null, null, null);
+        }
+    }
+
+    /** Copy a temporary file into the shared media library (Music/PLAYORA or Movies/PLAYORA on Android 10+). */
+    private boolean saveToMediaStore(Uri collection, String displayName, String mime, String relativePath, File src) {
+        InputStream in = null;
+        OutputStream os = null;
+        Uri out = null;
+        try {
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
+            cv.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+            if (Build.VERSION.SDK_INT >= 29) cv.put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath);
+            out = getContentResolver().insert(collection, cv);
+            if (out == null) return false;
+            in = new FileInputStream(src);
+            os = getContentResolver().openOutputStream(out);
+            if (os == null) { in.close(); in = null; return false; }
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+            os.flush();
+            return true;
+        } catch (Throwable t) {
+            Log.e(TAG, "saveToMediaStore failed", t);
+            return false;
+        } finally {
+            try { if (os != null) os.close(); } catch (Throwable t) { }
+            try { if (in != null) in.close(); } catch (Throwable t) { }
+        }
+    }
+
     private String computeOpenSubtitlesHash(String videoUrl) {
         JSONObject out = new JSONObject();
         try {

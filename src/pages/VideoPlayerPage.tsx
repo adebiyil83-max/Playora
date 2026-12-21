@@ -25,10 +25,11 @@ import {
   AudioLines, CheckCircle2, Circle, BookmarkPlus, Bookmark, SkipForward, SkipBack, Cast, ListVideo, Camera,
   PictureInPicture2, Layers, Moon, Repeat, SlidersHorizontal, FlipHorizontal, Smartphone,
   VolumeX, Volume2, Headphones, Gauge, FastForward, Monitor, AlignLeft, Info, ZoomIn, Subtitles as SubIcon,
-  Search, Download, Globe,
+  Search, Download, Globe, Palette, Sparkles, Wand2, Languages, FileText, RotateCw,
 } from 'lucide-react'
+import { aiConfigured, translateCuesAi, translateCuesBasic, TRANSLATION_LANGUAGES, translationLanguageLabel } from '../utils/aiSubs'
 
-type Panel = 'speed' | 'cc' | 'audio' | 'aspect' | 'subsync' | 'eq' | null
+type Panel = 'speed' | 'cc' | 'audio' | 'aspect' | 'subsync' | 'eq' | 'enhance' | null
 type Side = 'left' | 'center' | 'right'
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
@@ -41,6 +42,12 @@ function ToolBtn({ icon: Icon, label, onClick, active, badge }: { icon: any; lab
       <span className="vp-tool-label">{label}</span>
     </button>
   )
+}
+
+// The Remote Playback API defines "remote" as a getter on HTMLMediaElement.prototype.
+// Reading that getter on the prototype itself throws, so only test for the property.
+function hasRemotePlayback(): boolean {
+  try { return typeof HTMLMediaElement !== 'undefined' && 'remote' in HTMLMediaElement.prototype } catch { return false }
 }
 
 export default function VideoPlayerPage() {
@@ -120,6 +127,12 @@ export default function VideoPlayerPage() {
   const [gestureHud, setGestureHud] = useState<{ kind: 'bright' | 'vol'; value: number } | null>(null)
   const [swipeSeek, setSwipeSeek] = useState<{ delta: number; target: number; from: number } | null>(null)
   const [orientationLock, setOrientationLock] = useState<'auto' | 'landscape' | 'portrait'>('auto')
+  const [orientTick, setOrientTick] = useState(0)
+  const [translateOpen, setTranslateOpen] = useState<'basic' | 'ai' | null>(null)
+  const [translateTarget, setTranslateTarget] = useState('en')
+  const [translating, setTranslating] = useState<{ kind: 'basic' | 'ai'; done: number; total: number } | null>(null)
+  const [translateNotice, setTranslateNotice] = useState('')
+  const [showCast, setShowCast] = useState(false)
 
   const vc = settings.videoColour
   const sp = settings.subtitlePrefs
@@ -404,7 +417,7 @@ export default function VideoPlayerPage() {
     setOnlineOpen(false); setOnlineResults([]); setOnlineError(''); setOnlineBusy(false); setOnlineDownloading(null)
     setAudioTracks([])
     cuesRef.current = []
-    setNextUp(null); setCountdown(null); setCastNote('')
+    setNextUp(null); setCountdown(null); setCastNote(''); setShowCast(false); setTranslateOpen(null); setTranslateNotice('')
     setAbA(null); setAbB(null); setPanel(null); panelRef.current = null
     setDragTime(null); setDragStart(null); setDragging(false); draggingRef.current = false
     v.load()
@@ -517,7 +530,7 @@ export default function VideoPlayerPage() {
       v.removeEventListener('ended', onEnd)
       v.removeEventListener('error', onErr)
       const pos = v.currentTime > 0 ? v.currentTime : 0
-      if (pos > 0) updateVideo(videoId, { position: pos, lastWatchedAt: Date.now() })
+      if (pos > 0) window.setTimeout(() => updateVideo(videoId, { position: pos, lastWatchedAt: Date.now() }), 30)
       // Background Play: hand the sound over to a detached audio element when leaving the player.
       if (bgPlayRef.current && v && !v.paused && !handedOverRef.current && video) {
         handedOverRef.current = true
@@ -623,14 +636,36 @@ export default function VideoPlayerPage() {
     return () => v.removeEventListener('timeupdate', onT)
   }, [abA, abB])
 
-  // apply volume/bass. On Android the right-side swipe controls the real system music volume.
+  // apply volume/bass/boost. On Android the volume slider controls the real system music volume.
+  // Volume boost above 100% is real Web Audio gain (media element -> gain node -> limiter -> output).
   useEffect(() => {
     const nativeVol = hasNative('setVolume')
     if (nativeVol) { try { nativeSetVolume(vol) } catch { /* ignore */ } }
-    if (audioGainRef.current) audioGainRef.current.gain.value = nativeVol ? 1 : vol
+    const boost = Math.max(0, Math.min(1, settings.volumeBoost || 0))
+    if (boost > 0 && vol > 0) ensureAudioGraph()
+    if (audioGainRef.current) audioGainRef.current.gain.value = 1 + boost
     if (audioBassRef.current) audioBassRef.current.gain.value = bassBoost * 2
+    if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') { try { void audioCtxRef.current.resume() } catch { /* ignore */ } }
     if (vref.current) vref.current.volume = nativeVol ? 1 : vol
-  }, [vol, bassBoost])
+  }, [vol, bassBoost, settings.volumeBoost])
+
+  // Follow the phone's physical rotation while the player is open (both landscape directions).
+  // The player keeps playing because the Android activity handles configChanges itself.
+  useEffect(() => {
+    const bump = () => setOrientTick(t => t + 1)
+    window.addEventListener('resize', bump)
+    window.addEventListener('orientationchange', bump)
+    let so: any = null
+    try { so = (screen as any).orientation; so?.addEventListener?.('change', bump) } catch { /* ignore */ }
+    return () => {
+      window.removeEventListener('resize', bump)
+      window.removeEventListener('orientationchange', bump)
+      try { so?.removeEventListener?.('change', bump) } catch { /* ignore */ }
+    }
+  }, [])
+  useEffect(() => {
+    if (hasNative('setOrientation')) { try { nativeSetOrientation(orientationLock) } catch { /* ignore */ } }
+  }, [orientationLock])
 
   // Read the starting system volume, let the player follow phone rotation, and restore on exit.
   useEffect(() => {
@@ -828,7 +863,7 @@ export default function VideoPlayerPage() {
       c.width = v.videoWidth; c.height = v.videoHeight
       const ctx = c.getContext('2d')
       if (!ctx) return
-      ctx.filter = `brightness(${vc.brightness}) contrast(${vc.contrast}) saturate(${vc.saturation}) hue-rotate(${vc.hue}deg)`
+      ctx.filter = `brightness(${vc.brightness}) contrast(${vc.contrast}) saturate(${vc.saturation}) hue-rotate(${vc.hue}deg) sepia(${vc.warmth || 0}%)`
       ctx.drawImage(v, 0, 0, c.width, c.height)
       const dataUrl = c.toDataURL('image/png')
       const fileName = (video.name.replace(/[\\/:*?"<>|]/g, '_') || 'video') + '-' + Math.floor(position) + 's.png'
@@ -857,15 +892,21 @@ export default function VideoPlayerPage() {
 
   const startCast = async () => {
     setCastNote('')
-    if (hasNative('cast')) {
-      try { await nativeCast({ action: 'cast', videoId: video.id, title: video.name, url: video.url }); setCastNote('Cast request sent to the native bridge.'); return } catch { /* ignore */ }
-    }
+    setShowCast(true)
+    bump()
+  }
+  const tryCast = async () => {
     const v = vref.current as any
+    setCastNote('')
+    if (hasNative('cast')) {
+      try { await nativeCast({ action: 'cast', videoId: video.id, title: video.name, url: video.url }); setCastNote('The cast request was sent to the device bridge.'); return } catch { /* ignore */ }
+    }
     try {
       if (v?.remote?.prompt) { await v.remote.prompt(); setCastNote('Cast dialog opened. Choose a device.') }
-      else setCastNote('Casting is not available in this browser. Use Chrome on a computer, or the native build.')
+      else setCastNote('No cast receiver is available. This build has no Google Cast SDK or receiver, so the device list cannot be shown.')
     } catch (e: any) {
-      if (e?.name !== 'AbortError' && e?.name !== 'NotAllowedError') setCastNote('The browser could not open the cast dialog.')
+      if (e?.name === 'NotAllowedError') setCastNote('No compatible cast device was found on this Wi-Fi network, or the browser blocked the device list. Connect a Cast device to the same network and try again.')
+      else if (e?.name !== 'AbortError') setCastNote('The cast dialog could not open: ' + (e?.message || 'unknown error'))
     }
   }
 
@@ -908,19 +949,20 @@ export default function VideoPlayerPage() {
       const ctx = new (window as any).AudioContext()
       const source = ctx.createMediaElementSource(v)
       const bass = ctx.createBiquadFilter(); bass.type = 'lowshelf'; bass.frequency.value = 200
-      const gain = ctx.createGain()
-      source.connect(bass); bass.connect(gain); gain.connect(ctx.destination)
+      const gain = ctx.createGain(); gain.gain.value = 1 + Math.max(0, Math.min(1, useStore.getState().settings.volumeBoost || 0))
+      const limiter = ctx.createDynamicsCompressor()
+      limiter.threshold.value = -1.5; limiter.knee.value = 0; limiter.ratio.value = 20; limiter.attack.value = 0.003; limiter.release.value = 0.25
+      source.connect(bass); bass.connect(gain); gain.connect(limiter); limiter.connect(ctx.destination)
+      if (ctx.state === 'suspended') { try { void ctx.resume() } catch { /* ignore */ } }
       audioCtxRef.current = ctx; audioSourceRef.current = source; audioBassRef.current = bass; audioGainRef.current = gain
     } catch { /* ignore */ }
   }
 
-  const cycleOrientation = async () => {
-    const order: ('auto' | 'landscape' | 'portrait')[] = ['auto', 'landscape', 'portrait']
-    const next = order[(order.indexOf(orientationLock) + 1) % order.length]
+  const setOrientationMode = async (next: 'auto' | 'landscape' | 'portrait') => {
     setOrientationLock(next)
     if (hasNative('setOrientation')) {
       try { nativeSetOrientation(next) } catch { /* ignore */ }
-      setCaptureMsg(next === 'auto' ? 'Orientation: follows phone rotation' : next === 'landscape' ? 'Orientation locked: landscape' : 'Orientation locked: portrait')
+      setCaptureMsg(next === 'auto' ? 'Orientation: follows phone rotation (both landscape sides)' : next === 'landscape' ? 'Orientation locked: landscape' : 'Orientation locked: portrait')
     } else {
       const el = wrapRef.current
       const so: any = (screen as any).orientation
@@ -937,6 +979,10 @@ export default function VideoPlayerPage() {
       setCaptureMsg(next === 'auto' ? 'Orientation: follows device rotation' : 'Orientation: ' + next)
     }
     bump()
+  }
+  const cycleOrientation = async () => {
+    const order: ('auto' | 'landscape' | 'portrait')[] = ['auto', 'landscape', 'portrait']
+    await setOrientationMode(order[(order.indexOf(orientationLock) + 1) % order.length])
   }
 
   const toggleBgPlay = () => {
@@ -1001,6 +1047,54 @@ export default function VideoPlayerPage() {
     if (key === 'off') { applySubtitleChoice({ kind: 'off' }); return }
     const opt = allSubOptions.find(o => o.key === key)
     if (opt) applySubtitleChoice(opt.choice)
+  }
+
+  const cuesToSrt = (cues: Cue[]): string => {
+    const ts = (t: number) => {
+      const ms = Math.max(0, Math.round(t * 1000))
+      const h = Math.floor(ms / 3600000), m = Math.floor((ms % 3600000) / 60000), sec = Math.floor((ms % 60000) / 1000), r = ms % 1000
+      return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0') + ',' + String(r).padStart(3, '0')
+    }
+    return cues.map((c, i) => `${i + 1}\n${ts(c.start)} --> ${ts(c.end)}\n${c.text}\n`).join('\n')
+  }
+
+  const startTranslate = async (kind: 'basic' | 'ai') => {
+    if (!video || translating) return
+    const cues = cuesRef.current
+    if (!cues.length) { setTranslateNotice('Turn on a subtitle track or download a subtitle first, then translate it.'); return }
+    if (kind === 'ai' && !aiConfigured(settings)) { setTranslateNotice('Pro AI Translate is not configured. Add an AI service in Developer options (Settings → About → tap Version 5 times).'); return }
+    setTranslateNotice('')
+    setTranslating({ kind, done: 0, total: cues.length })
+    const progress = (done: number, total: number) => setTranslating({ kind, done, total })
+    try {
+      if (kind === 'basic') {
+        const res = await translateCuesBasic(cues, translateTarget, 'autodetect', progress)
+        const changed = res.cues.some((c, i) => c.text !== cues[i].text)
+        if (!changed) { setTranslateNotice(res.error || 'The translation service did not return a translation.'); return }
+        const text = cuesToSrt(res.cues)
+        const label = translationLanguageLabel(translateTarget)
+        const name = `${(video.name || 'subtitle').replace(/\.[^.]+$/, '')} [${label}].srt`
+        const list = saveDownloadedSubtitle(video.id, { name, language: label, text })
+        setDownloadedSubs(list)
+        applySubtitleChoice({ kind: 'inline', name, text, language: label })
+        setSubNotice(`Basic Translate: subtitle translated to ${label} and loaded.`)
+        setTranslateNotice(res.error ? `Translated with a warning: ${res.error}` : `Subtitle translated to ${label} and loaded. Original timing is kept.`)
+      } else {
+        const out = await translateCuesAi(cues, translateTarget, settings, progress)
+        const text = cuesToSrt(out)
+        const label = translationLanguageLabel(translateTarget)
+        const name = `${(video.name || 'subtitle').replace(/\.[^.]+$/, '')} [AI ${label}].srt`
+        const list = saveDownloadedSubtitle(video.id, { name, language: label, text })
+        setDownloadedSubs(list)
+        applySubtitleChoice({ kind: 'inline', name, text, language: label })
+        setSubNotice(`Pro AI Translate: subtitle translated to ${label} and loaded.`)
+        setTranslateNotice(`Subtitle translated with AI to ${label} and loaded. Original timing is kept.`)
+      }
+    } catch (e: any) {
+      setTranslateNotice(e?.message || 'Translation failed.')
+    } finally {
+      setTranslating(null)
+    }
   }
 
   // Online subtitle search (OpenSubtitles.com). Detects the title, season, episode and year
@@ -1113,7 +1207,12 @@ export default function VideoPlayerPage() {
   const close = () => {
     const v = vref.current
     const pos = v ? v.currentTime : position
-    if (v && pos > 0) updateVideo(video.id, { position: pos, lastWatchedAt: Date.now() })
+    closePanel()
+    setShowSettings(false)
+    setShowInfo(false)
+    setShowCast(false)
+    // Save progress after the screen changes so Back feels instant.
+    if (pos > 0) window.setTimeout(() => updateVideo(video.id, { position: pos, lastWatchedAt: Date.now() }), 30)
     // Background Play: keep the sound going after leaving the video screen.
     if (bgPlay && v && !v.paused) {
       handedOverRef.current = true
@@ -1124,7 +1223,8 @@ export default function VideoPlayerPage() {
         onNav: (nid) => navigate('/video/' + nid, { replace: true }),
       })
     }
-    navigate('/videos')
+    if (window.history.length > 1) navigate(-1)
+    else navigate('/videos')
   }
 
   // ---- timeline dragging: fine, predictable seeking that follows the finger movement ----
@@ -1412,7 +1512,7 @@ export default function VideoPlayerPage() {
             <div className="vp-sub-head">
               <span className="vp-panel-title">Subtitles</span>
               <div className="vp-sub-toggle">
-                <button type="button" className={'vp-chip' + (!activeSub ? ' active' : '')} onClick={() => { chooseSubtitleByKey('off'); bump() }}>Off</button>
+                <button type="button" className={'vp-chip' + (!activeSub ? ' active' : '')} onClick={() => { chooseSubtitleByKey('off'); setTranslateNotice(''); bump() }}>Off</button>
                 <button type="button" className={'vp-chip' + (activeSub ? ' active' : '')} onClick={() => {
                   if (activeSub) return
                   const first = allSubOptions[0]
@@ -1422,25 +1522,69 @@ export default function VideoPlayerPage() {
               </div>
               <button type="button" className="vp-sub-close" onClick={() => { closePanel(); bump() }} aria-label="Close subtitle panel" title="Close"><X size={15} /></button>
             </div>
-            {embeddedLoading && allSubOptions.length === 0 ? (
-              <div className="vp-panel-note">Checking embedded subtitles…</div>
-            ) : allSubOptions.length > 0 ? (
-              <select className="vp-select vp-sub-track" value={activeSubKey} onChange={e => { chooseSubtitleByKey(e.target.value); setSubNotice(''); bump() }} aria-label="Subtitle track">
-                <option value="off">No subtitles</option>
-                {allSubOptions.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}
-              </select>
-            ) : (
-              <div className="vp-panel-note">No embedded or local subtitle tracks. Search online or load a file.</div>
-            )}
-            <div className="vp-sub-actions">
-              <button type="button" className={'vp-chip' + (onlineOpen ? ' active' : '')} onClick={toggleOnlineSearch}>
-                <Globe size={12} style={{ verticalAlign: 'middle' }} /> Online search
-              </button>
-              <label className="vp-chip vp-file-btn">
-                Load file
-                <input type="file" accept=".srt,.vtt,.ass,.ssa,.txt" style={{ position: 'absolute', opacity: 0, width: 0, height: 0, pointerEvents: 'none' }} onChange={(e) => { handleSubtitleFile(e); bump() }} />
-              </label>
+
+            <div className="vp-sub-current">
+              <div className="vp-panel-note">Current subtitle</div>
+              <div className="vp-sub-current-name">{activeSub ? (allSubOptions.find(o => o.key === activeSubKey)?.label || subChoice.kind === 'embedded' ? (subChoice.kind === 'embedded' ? subChoice.name : 'Selected subtitle') : 'Selected subtitle') : 'Off'}</div>
+              {embeddedLoading && allSubOptions.length === 0 ? (
+                <div className="vp-panel-note">Checking embedded subtitles…</div>
+              ) : allSubOptions.length > 0 ? (
+                <select className="vp-select vp-sub-track" value={activeSubKey} onChange={e => { chooseSubtitleByKey(e.target.value); setSubNotice(''); setTranslateNotice(''); bump() }} aria-label="Subtitle track">
+                  <option value="off">No subtitles</option>
+                  {allSubOptions.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}
+                </select>
+              ) : (
+                <div className="vp-panel-note">No embedded or local subtitle track yet. Download one or open a file below.</div>
+              )}
             </div>
+
+            <div className="vp-sub-grid">
+              <label className="vp-sub-action">
+                <FileText size={16} />
+                <span className="vp-sub-action-text"><strong>Open File</strong><small>SRT, VTT, ASS or SSA from the phone</small></span>
+                <input type="file" accept=".srt,.vtt,.ass,.ssa,.txt" style={{ position: 'absolute', opacity: 0, width: 0, height: 0, pointerEvents: 'none' }} onChange={(e) => { handleSubtitleFile(e); bump() }} aria-label="Open subtitle file" />
+              </label>
+              <button type="button" className={'vp-sub-action' + (onlineOpen ? ' active' : '')} onClick={() => { toggleOnlineSearch(); setTranslateOpen(null) }}>
+                <Globe size={16} />
+                <span className="vp-sub-action-text"><strong>Online Download</strong><small>Search OpenSubtitles.com</small></span>
+              </button>
+              <button type="button" className="vp-sub-action" onClick={() => { setTranslateOpen(v => v === 'ai' ? null : 'ai'); setTranslateNotice(''); bump() }} aria-expanded={translateOpen === 'ai'}>
+                <Sparkles size={16} />
+                <span className="vp-sub-action-text"><strong>AI Generate <span className="vp-pro">PRO</span></strong><small>Not available in this build — needs speech-to-text and audio upload</small></span>
+              </button>
+              <button type="button" className={'vp-sub-action' + (translateOpen === 'ai' ? ' active' : '')} onClick={() => { setTranslateOpen(v => v === 'ai' ? null : 'ai'); setTranslateNotice(''); bump() }} aria-expanded={translateOpen === 'ai'}>
+                <Wand2 size={16} />
+                <span className="vp-sub-action-text"><strong>Pro AI Translate <span className="vp-pro">PRO</span></strong><small>{aiConfigured(settings) ? 'AI service is configured' : 'Not configured — set an AI service in Developer options'}</small></span>
+              </button>
+              <button type="button" className={'vp-sub-action' + (translateOpen === 'basic' ? ' active' : '')} onClick={() => { setTranslateOpen(v => v === 'basic' ? null : 'basic'); setTranslateNotice(''); bump() }} aria-expanded={translateOpen === 'basic'}>
+                <Languages size={16} />
+                <span className="vp-sub-action-text"><strong>Basic Translate</strong><small>Free machine translation, no key</small></span>
+              </button>
+            </div>
+
+            {translateOpen && (
+              <div className="vp-translate-box">
+                <div className="vp-sub-search-row">
+                  <span className="vp-panel-note">{translateOpen === 'ai' ? 'Translate with your AI service to:' : 'Translate the current subtitle to:'}</span>
+                  <select className="vp-select" value={translateTarget} onChange={e => setTranslateTarget(e.target.value)} aria-label="Translation language">
+                    {TRANSLATION_LANGUAGES.map(l => <option key={l.code} value={l.code}>{l.label}</option>)}
+                  </select>
+                  <button type="button" className="vp-chip active vp-search-btn" disabled={!!translating} onClick={() => void startTranslate(translateOpen)}>
+                    <Languages size={12} style={{ verticalAlign: 'middle' }} /> {translating ? `${translating.done}/${translating.total}…` : 'Translate and load'}
+                  </button>
+                </div>
+                {translateOpen === 'ai' && !aiConfigured(settings) && (
+                  <div className="vp-panel-note">Pro AI Translate needs an OpenAI-compatible service. Add the endpoint, model and key in Developer options (Settings → About → tap Version 5 times). A paid service may charge for requests.</div>
+                )}
+                <div className="vp-panel-note">The translated subtitle keeps the original timing and is saved with this video. You can switch back to the original track above.</div>
+              </div>
+            )}
+            {translating && (
+              <div className="vp-translate-progress" role="progressbar" aria-valuemin={0} aria-valuemax={translating.total} aria-valuenow={translating.done}>
+                <span style={{ width: Math.round((translating.done / Math.max(1, translating.total)) * 100) + '%' }} />
+              </div>
+            )}
+            {translateNotice && <div className="vp-panel-note vp-sub-notice">{translateNotice}</div>}
             {subNotice && <div className="vp-panel-note vp-sub-notice">{subNotice}</div>}
             {onlineOpen && (
               <div className="vp-online-search">
@@ -1485,6 +1629,7 @@ export default function VideoPlayerPage() {
                 )}
               </div>
             )}
+            <div className="vp-ss-grid">
             <div className="vp-sub-style">
               <span className="vp-panel-title">Style</span>
               <button type="button" className="vp-chip" onClick={() => setSettings({ subtitlePrefs: { ...sp, fontSize: Math.max(12, sp.fontSize - 2) } })} aria-label="Smaller subtitles">A-</button>
@@ -1502,6 +1647,7 @@ export default function VideoPlayerPage() {
               <span className="vp-panel-value">{((settings.subtitleOffset || 0) >= 0 ? '+' : '') + (settings.subtitleOffset || 0).toFixed(1)}s</span>
               <button type="button" className="vp-chip" onClick={() => nudgeSubOffset(0.5)}>+0.5s</button>
               <button type="button" className="vp-chip" onClick={() => { setSettings({ subtitleOffset: 0 }); bump() }}>Reset</button>
+            </div>
             </div>
           </div>
         )}
@@ -1535,7 +1681,50 @@ export default function VideoPlayerPage() {
         {panel === 'eq' && (
           <div className="vp-panel-eq">
             <label>Volume <input className="range" type="range" min={0} max={1} step={0.01} value={vol} onChange={e => { setVol(+e.target.value); bump() }} /></label>
+            <label>
+              Boost <span className="vp-panel-value">{Math.round(100 + (settings.volumeBoost || 0) * 100)}%</span>
+              <input className="range" type="range" min={0} max={1} step={0.05} value={settings.volumeBoost || 0} aria-label="Volume boost" onChange={e => { setSettings({ volumeBoost: +e.target.value }); ensureAudioGraph(); bump() }} />
+            </label>
+            {(settings.volumeBoost || 0) > 0 && <div className="vp-panel-note vp-boost-note">Boost is active ({Math.round(100 + (settings.volumeBoost || 0) * 100)}%). Extra gain is applied by the audio engine, with a limiter to reduce clipping. Loud sound can damage your hearing. Use with care.</div>}
             <label>Bass boost <input className="range" type="range" min={0} max={12} step={1} value={bassBoost} onChange={e => { setBassBoost(+e.target.value); bump() }} /></label>
+            <div className="vp-panel-note">Volume buttons on the phone still control the main volume. The slider here follows the phone volume on Android.</div>
+          </div>
+        )}
+        {panel === 'enhance' && (
+          <div className="vp-enhance-panel">
+            <div className="vp-enhance-head">
+              <span className="vp-panel-title">Video Enhancer</span>
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                {([
+                  ['Default', { brightness: 1, contrast: 1, saturation: 1, hue: 0, sharpness: 0, warmth: 0 }],
+                  ['Vivid', { brightness: 1.06, contrast: 1.12, saturation: 1.3, hue: 0, sharpness: 0.35, warmth: 0 }],
+                  ['Cinema', { brightness: 0.96, contrast: 1.1, saturation: 1.05, hue: 0, sharpness: 0.2, warmth: 12 }],
+                  ['Bright', { brightness: 1.2, contrast: 1.04, saturation: 1.05, hue: 0, sharpness: 0.15, warmth: 0 }],
+                  ['Cool', { brightness: 1, contrast: 1.05, saturation: 1.1, hue: -10, sharpness: 0.25, warmth: 0 }],
+                ] as const).map(([label, preset]) => (
+                  <button key={label} type="button" className="vp-chip" onClick={() => { setSettings({ videoColour: { ...preset } }); bump() }}>{label}</button>
+                ))}
+                <button type="button" className="vp-chip" onClick={() => { setSettings({ videoColour: { brightness: 1, contrast: 1, saturation: 1, hue: 0, sharpness: 0, warmth: 0 } }); bump() }}>Reset picture</button>
+              </div>
+            </div>
+            {([
+              ['Brightness', 'brightness', 0.4, 1.8, 0.05, ''],
+              ['Contrast', 'contrast', 0.5, 2, 0.05, ''],
+              ['Saturation', 'saturation', 0, 2, 0.05, ''],
+              ['Sharpness', 'sharpness', 0, 1, 0.05, ''],
+              ['Warmth', 'warmth', 0, 40, 1, '%'],
+              ['Hue', 'hue', -180, 180, 5, '°'],
+            ] as const).map(([label, key, min, max, step]) => {
+              const val = Number((vc as any)[key] ?? (key === 'sharpness' || key === 'warmth' ? 0 : 1))
+              return (
+                <label key={key} className="vp-enhance-row">
+                  <span>{label}</span>
+                  <input className="range" type="range" min={min} max={max} step={step} value={val} aria-label={label} onChange={e => setSettings({ videoColour: { ...vc, [key]: +e.target.value } })} />
+                  <span className="vp-panel-value">{key === 'hue' ? Math.round(val) + '°' : key === 'warmth' ? Math.round(val) + '%' : key === 'brightness' || key === 'contrast' || key === 'saturation' ? Math.round(val * 100) + '%' : Math.round(val * 100) + '%'}</span>
+                </label>
+              )
+            })}
+            <div className="vp-panel-note">These controls change the picture immediately. Brightness, contrast, colour, sharpness and warmth use the playback engine's own video filters (CSS and SVG filters in the WebView). If the phone is slow, use smaller values or press Default.</div>
           </div>
         )}
       </div>
@@ -1546,14 +1735,27 @@ export default function VideoPlayerPage() {
   const timelineMax = duration || 0
   const timelinePct = timelineMax > 0 ? Math.min(100, Math.max(0, (timelineValue / timelineMax) * 100)) : 0
 
+  const sharp = Math.max(0, Math.min(1, Number(vc.sharpness) || 0))
+  const sharpenMatrix = `0 ${(-sharp * 1.6).toFixed(2)} 0 ${(-sharp * 1.6).toFixed(2)} ${(1 + sharp * 6.4).toFixed(2)} ${(-sharp * 1.6).toFixed(2)} 0 ${(-sharp * 1.6).toFixed(2)} 0`
+  const landscape = typeof window !== 'undefined' && window.innerWidth > window.innerHeight
+
   return (
-    <div className={'vp-root' + (pipActive ? ' pip-active' : '')} style={{ background: '#000', height: '100dvh', minHeight: '100vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', position: 'relative' }}>
+    <div className={'vp-root' + (pipActive ? ' pip-active' : '') + (landscape ? ' vp-landscape' : ' vp-portrait')} data-orient={orientTick} style={{ background: '#000', height: '100dvh', minHeight: '100vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', position: 'relative' }}>
+      {sharp > 0 && (
+        <svg width="0" height="0" style={{ position: 'absolute', pointerEvents: 'none' }} aria-hidden="true" focusable="false">
+          <defs>
+            <filter id="playora-sharpen" x="0" y="0" width="100%" height="100%" colorInterpolationFilters="sRGB">
+              <feConvolveMatrix order="3" preserveAlpha="true" edgeMode="duplicate" kernelMatrix={sharpenMatrix} />
+            </filter>
+          </defs>
+        </svg>
+      )}
       <div
         ref={wrapRef}
         className="video-player-wrap vp-wrap"
         style={{
           flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative',
-          filter: `brightness(${Math.max(0.05, (nightMode ? Math.max(0.4, vc.brightness * 0.6) : vc.brightness) * brightness)}) contrast(${vc.contrast}) saturate(${vc.saturation}) hue-rotate(${vc.hue}deg)`,
+          filter: `brightness(${Math.max(0.05, (nightMode ? Math.max(0.4, vc.brightness * 0.6) : vc.brightness) * brightness)}) contrast(${vc.contrast}) saturate(${vc.saturation}) hue-rotate(${vc.hue}deg) sepia(${vc.warmth || 0}%)`,
           background: cinema ? '#000' : undefined,
           touchAction: panel ? 'pan-y' : 'none', userSelect: 'none',
         }}
@@ -1571,6 +1773,7 @@ export default function VideoPlayerPage() {
           style={{
             width: '100%', height: '100%', maxHeight: '100%', objectFit: aspect === 'fill' ? 'fill' : aspect,
             transform: `${mirror ? 'scaleX(-1)' : ''}${zoom !== 1 ? ' scale(' + zoom + ')' : ''}`.trim() || undefined,
+            filter: sharp > 0 ? 'url(#playora-sharpen)' : undefined,
             background: '#000',
           }}
         />
@@ -1706,8 +1909,10 @@ export default function VideoPlayerPage() {
                   <ToolBtn icon={PictureInPicture2} label="Picture in Picture" active={pipActive} onClick={() => { void togglePip() }} />
                   <ToolBtn icon={Layers} label="Floating Player" onClick={() => floatPlayer()} />
                   <ToolBtn icon={SlidersHorizontal} label="Equalizer" active={panel === 'eq'} onClick={() => { ensureAudioGraph(); openPanel('eq') }} />
+                  <ToolBtn icon={Volume2} label="Volume Boost" active={(settings.volumeBoost || 0) > 0} badge={(settings.volumeBoost || 0) > 0 ? Math.round(100 + (settings.volumeBoost || 0) * 100) + '%' : undefined} onClick={() => { ensureAudioGraph(); openPanel('eq') }} />
+                  <ToolBtn icon={Palette} label="Enhancer" active={panel === 'enhance'} onClick={() => openPanel('enhance')} />
                   <ToolBtn icon={FlipHorizontal} label="Mirror" active={mirror} onClick={() => { setMirror(m => !m); bump() }} />
-                  <ToolBtn icon={Smartphone} label="Landscape" active={orientationLock !== 'auto'} onClick={() => { void cycleOrientation() }} badge={orientationLock === 'portrait' ? 'P' : orientationLock === 'landscape' ? 'L' : undefined} />
+                  <ToolBtn icon={Smartphone} label="Rotate" active={orientationLock !== 'auto'} onClick={() => { void cycleOrientation() }} badge={orientationLock === 'portrait' ? 'P' : orientationLock === 'landscape' ? 'L' : undefined} />
                   <ToolBtn icon={ZoomIn} label="Zoom" active={zoom !== 1} onClick={() => { cycleZoom(); bump() }} badge={zoom !== 1 ? zoom + 'x' : undefined} />
                   <ToolBtn icon={Monitor} label="Aspect Ratio" active={aspect !== 'contain'} onClick={() => openPanel('aspect')} />
                   <ToolBtn icon={AlignLeft} label="Sub Sync" active={(settings.subtitleOffset || 0) !== 0} onClick={() => openPanel('subsync')} />
@@ -1781,6 +1986,36 @@ export default function VideoPlayerPage() {
         {/* Floating compact panel (subtitles, speed, audio...). It stays over the video, not over the whole screen. */}
         {showControls && !locked && panel && renderPanel()}
 
+        {showCast && (
+          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.72)', zIndex: 42, display: 'grid', placeItems: 'center' }} data-player-ui onClick={(e) => { e.stopPropagation(); setShowCast(false) }}>
+            <div role="dialog" aria-label="Cast" style={{ background: 'var(--bg-elev)', color: 'var(--fg)', padding: 18, borderRadius: 14, maxWidth: 420, width: '90%' }} onClick={e => e.stopPropagation()}>
+              <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+                <strong style={{ fontSize: 16 }}><Cast size={16} style={{ verticalAlign: 'middle' }} /> Cast</strong>
+                <button className="btn-icon" onClick={() => setShowCast(false)} aria-label="Close cast"><X size={16} /></button>
+              </div>
+              {hasNative('cast') || hasRemotePlayback() ? (
+                <>
+                  <div style={{ fontSize: 13, lineHeight: 1.5, marginBottom: 10 }}>
+                    Cast sends this video to a compatible receiver. Choose a device in the system dialog. Available devices depend on the receivers on your Wi-Fi network.
+                  </div>
+                  <button type="button" className="btn btn-primary" onClick={() => void tryCast()}><Cast size={15} /> Choose a cast device</button>
+                </>
+              ) : (
+                <div style={{ fontSize: 13, lineHeight: 1.6 }}>
+                  <div style={{ marginBottom: 8 }}><strong>Casting is not configured in this build.</strong></div>
+                  <div style={{ marginBottom: 6 }}>Chromecast and Google Cast need three things that are not in this APK yet:</div>
+                  <ol style={{ margin: '0 0 8px 18px', padding: 0 }}>
+                    <li>The Google Cast SDK library in the Android build.</li>
+                    <li>A Cast receiver App ID (for example the Default Media Receiver, CC1AD845).</li>
+                    <li>A media server on your Wi-Fi network for local files. A Chromecast cannot open a file on your phone directly.</li>
+                  </ol>
+                  <div style={{ color: 'var(--fg-muted)', fontSize: 12 }}>This browser does not offer the Remote Playback API either. Use Chrome on a computer, or add the Cast SDK to the Android build.</div>
+                </div>
+              )}
+              {castNote && <div style={{ fontSize: 12, color: 'var(--accent)', marginTop: 10 }}>{castNote}</div>}
+            </div>
+          </div>
+        )}
         {showInfo && (
           <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.7)', zIndex: 40, display: 'grid', placeItems: 'center' }} data-player-ui onClick={(e) => { e.stopPropagation(); setShowInfo(false) }}>
             <div style={{ background: 'var(--bg-elev)', color: 'var(--fg)', padding: 16, borderRadius: 12, maxWidth: 420, width: '90%' }} onClick={e => e.stopPropagation()}>
@@ -1820,6 +2055,15 @@ export default function VideoPlayerPage() {
             </div>
           )}
 
+          <div className="row" style={{ marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+            <label style={{ fontSize: 13 }}><RotateCw size={13} style={{ verticalAlign: 'middle' }} /> Rotation</label>
+            {(['auto', 'portrait', 'landscape'] as const).map(mode => (
+              <button key={mode} type="button" className={'chip' + (orientationLock === mode ? ' active' : '')} onClick={() => { void setOrientationMode(mode) }}>
+                {mode === 'auto' ? 'Auto Rotate' : mode === 'portrait' ? 'Portrait Lock' : 'Landscape Lock'}
+              </button>
+            ))}
+            <span style={{ fontSize: 11, color: 'var(--fg-muted)', width: '100%' }}>Auto Rotate follows the phone in both landscape directions and keeps the video playing. Lock stops rotation.</span>
+          </div>
           <div className="row" style={{ marginBottom: 10 }}>
             <label style={{ fontSize: 13 }}>Speed</label>
             <select className="select" style={{ width: 100 }} value={speed} onChange={e => setSpeed(+e.target.value)}>
@@ -1841,7 +2085,8 @@ export default function VideoPlayerPage() {
           ))}
           <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
             <button className={'chip' + (cinema ? ' active' : '')} onClick={() => setCinema(!cinema)}>Cinema mode</button>
-            <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => setSettings({ videoColour: { brightness: 1, contrast: 1, saturation: 1, hue: 0 } })}>Reset colour</button>
+            <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => setSettings({ videoColour: { brightness: 1, contrast: 1, saturation: 1, hue: 0, sharpness: 0, warmth: 0 } })}>Reset colour</button>
+            <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => openPanel('enhance')}><Palette size={13} /> Open Video Enhancer</button>
             <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={floatPlayer}>Floating player (across PLAYORA pages)</button>
             <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => { toggleFullscreen(); bump() }}>{fullscreen ? <Minimize size={13} /> : <Maximize size={13} />} {fullscreen ? 'Exit fullscreen' : 'Fullscreen'}</button>
             <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => { void togglePip(); bump() }}><PictureInPicture2 size={13} /> Picture in picture</button>

@@ -135,6 +135,16 @@ export default function AudioPlayerFull({ onClose, initialTab = 'player' }: { on
               <button className="btn-icon" onClick={() => toggleFav(track.id)} style={{ color: track.favorite ? 'var(--danger)' : 'inherit' }} aria-label="Favourite"><Heart size={20} fill={track.favorite ? 'currentColor' : 'none'} /></button>
               <Volume2 size={18} />
               <input className="range" type="range" min={0} max={1} step={0.01} value={settings.volume} aria-label="Volume" onChange={e => setSettings({ volume: +e.target.value })} />
+              {(settings.volumeBoost || 0) > 0 && <span className="boost-badge" title="Volume boost is active">BOOST {Math.round(100 + (settings.volumeBoost || 0) * 100)}%</span>}
+            </div>
+            <div className="col" style={{ gap: 4, marginBottom: 12 }}>
+              <label style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Volume boost: {Math.round(100 + (settings.volumeBoost || 0) * 100)}%</label>
+              <input className="range" type="range" min={0} max={1} step={0.05} value={settings.volumeBoost || 0} aria-label="Volume boost" onChange={e => setSettings({ volumeBoost: +e.target.value })} />
+              <div style={{ fontSize: 10.5, color: (settings.volumeBoost || 0) > 0 ? '#f59e0b' : 'var(--fg-muted)', lineHeight: 1.4 }}>
+                {(settings.volumeBoost || 0) > 0
+                  ? 'Boost is active. Extra gain is applied by the audio engine, with a limiter to reduce clipping. Loud sound can damage your hearing. Use with care.'
+                  : 'Move the slider above 100% for extra gain (up to 200%). Phone volume buttons still work as normal.'}
+              </div>
             </div>
             <div className="col" style={{ gap: 8 }}>
               <label style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Speed: {settings.playbackSpeed}x</label>

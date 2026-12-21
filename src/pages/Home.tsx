@@ -2,8 +2,8 @@ import { useState } from 'react'
 import { useStore, DASHBOARD_WIDGETS } from '../store'
 import { useNavigate } from 'react-router-dom'
 import { formatTime } from '../utils/format'
-import { Play, Music2, Video as VideoIcon, Car, Search, Archive, Wifi, Moon, Sparkles, Settings2, ArrowUp, ArrowDown, EyeOff, RotateCcw, ListMusic, X, Plus, Film, Tv, Clapperboard, Heart, Folder } from 'lucide-react'
-import { buildSeries, videoCategoryOf } from '../utils/videoOrg'
+import { Play, Music2, Video as VideoIcon, Search, Archive, Wifi, Moon, Sparkles, Settings2, ArrowUp, ArrowDown, EyeOff, RotateCcw, ListMusic, X, Plus, Heart, Folder } from 'lucide-react'
+import { videoCategoryOf } from '../utils/videoOrg'
 import { folderShortcuts } from '../utils/folders'
 import Cover from '../components/Cover'
 
@@ -44,7 +44,6 @@ export default function Home() {
   const folders = folderShortcuts(tracks, videos)
   const videoCounts = { movie: 0, series: 0, short: 0 }
   for (const v of videos) videoCounts[videoCategoryOf(v)]++
-  const seriesCount = buildSeries(videos).length
   const recentAdded = [...tracks].sort((a, b) => b.addedAt - a.addedAt).slice(0, 8)
 
   const order = settings.dashboardWidgets.filter(id => WIDGET_LABELS[id])
@@ -77,7 +76,6 @@ export default function Home() {
         <QuickCard icon={<Music2 />} label="Music" count={tracks.length + (tracks.length === 1 ? ' track' : ' tracks')} onClick={() => navigate('/music')} color="#16a34a" />
         <QuickCard icon={<VideoIcon />} label="Videos" count={videos.length + (videos.length === 1 ? ' video' : ' videos')} onClick={() => navigate('/videos')} color="#0d9488" />
         <QuickCard icon={<Heart />} label="Favourites" count={favoriteCount === 0 ? 'No favourites yet' : `${favoriteCount} ${favoriteCount === 1 ? 'favourite' : 'favourites'}`} onClick={() => navigate('/favourites')} color="#15803d" />
-        <QuickCard icon={<Car />} label="Driving Mode" count="Large buttons + voice" onClick={() => navigate('/driving')} color="#0f766e" />
       </div>
     )
     if (id === 'recent') return (
@@ -188,21 +186,6 @@ export default function Home() {
           <button className="btn btn-primary" onClick={() => setIsPlaying(true)}><Play size={15} /> Resume</button>
         </div>
       )}
-
-      <div className="home-cats" aria-label="Video categories">
-        <button className="home-cat" onClick={() => navigate('/videos?view=movies')}>
-          <span className="hc-icon"><Film size={18} /></span>
-          <span style={{ minWidth: 0, textAlign: 'left' }}><span className="hc-label" style={{ display: 'block' }}>Movies</span><span className="hc-count">{videoCounts.movie} {videoCounts.movie === 1 ? 'movie' : 'movies'}</span></span>
-        </button>
-        <button className="home-cat" onClick={() => navigate('/videos?view=series')}>
-          <span className="hc-icon"><Tv size={18} /></span>
-          <span style={{ minWidth: 0, textAlign: 'left' }}><span className="hc-label" style={{ display: 'block' }}>Series</span><span className="hc-count">{seriesCount} {seriesCount === 1 ? 'show' : 'shows'} · {videoCounts.series} ep</span></span>
-        </button>
-        <button className="home-cat" onClick={() => navigate('/videos?view=shorts')}>
-          <span className="hc-icon"><Clapperboard size={18} /></span>
-          <span style={{ minWidth: 0, textAlign: 'left' }}><span className="hc-label" style={{ display: 'block' }}>Short Videos</span><span className="hc-count">{videoCounts.short} {videoCounts.short === 1 ? 'clip' : 'clips'}</span></span>
-        </button>
-      </div>
 
       {folders.length > 0 && (
         <div className="home-folders" aria-label="Folder shortcuts">

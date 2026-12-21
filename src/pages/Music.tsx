@@ -5,7 +5,8 @@ import { addSessionRoot } from '../utils/device'
 import { nativeMediaSupported } from '../utils/nativeMedia'
 import type { Track } from '../types'
 import Cover from '../components/Cover'
-import { Heart, Trash2, Upload, Search, FolderOpen, ArrowLeft, User, Play, Shuffle, ListPlus, AudioLines } from 'lucide-react'
+import { MusicActionsMenu } from '../components/FileActions'
+import { Heart, Upload, Search, FolderOpen, ArrowLeft, User, Play, Shuffle, ListPlus, AudioLines } from 'lucide-react'
 
 const VIEWS = [
   { id: 'songs', label: 'All Songs' },
@@ -36,7 +37,6 @@ export default function Music() {
   const roots = useStore(s => s.deviceRoots)
   const playTrack = useStore(s => s.playTrack)
   const addToQueue = useStore(s => s.addToQueue)
-  const removeTrack = useStore(s => s.removeTrack)
   const toggleFav = useStore(s => s.toggleFavoriteTrack)
   const fileRef = useRef<HTMLInputElement>(null)
   const [q, setQ] = useState('')
@@ -236,11 +236,7 @@ export default function Music() {
                 <button className="btn-icon" onClick={e => { e.stopPropagation(); toggleFav(t.id) }} style={{ color: t.favorite ? 'var(--danger)' : 'inherit' }} aria-label="Favourite">
                   <Heart size={16} fill={t.favorite ? 'currentColor' : 'none'} />
                 </button>
-                {t.source !== 'device' && (
-                  <button className="btn-icon" onClick={e => { e.stopPropagation(); removeTrack(t.id) }} aria-label="Remove from library">
-                    <Trash2 size={16} />
-                  </button>
-                )}
+                <MusicActionsMenu track={t} onToast={flash} />
               </div>
             ))}
           </div>

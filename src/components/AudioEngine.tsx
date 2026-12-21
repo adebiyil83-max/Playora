@@ -33,6 +33,8 @@ export default function AudioEngine() {
   const filtersRef = useRef<BiquadFilterNode[]>([])
   const bassRef = useRef<BiquadFilterNode | null>(null)
   const analyserRef = useRef<AnalyserNode | null>(null)
+  const boostRef = useRef<GainNode | null>(null)
+  const limiterRef = useRef<DynamicsCompressorNode | null>(null)
   const monoRef = useRef<{ splitter: ChannelSplitterNode; gL: GainNode; gR: GainNode; sum: GainNode; merger: ChannelMergerNode } | null>(null)
   const outputsRef = useRef<number>(-1)
   const sleepRef = useRef<{ fadeStart: number | null; iv: number | null; stop: number | null }>({ fadeStart: null, iv: null, stop: null })
@@ -67,6 +69,15 @@ export default function AudioEngine() {
       const analyser = ctx.createAnalyser()
       analyser.fftSize = 512
       analyser.smoothingTimeConstant = 0.8
+      // Volume boost above 100%: real gain, then a limiter to stop loud peaks from clipping.
+      const boost = ctx.createGain()
+      boost.gain.value = 1 + (useStore.getState().settings.volumeBoost || 0)
+      const limiter = ctx.createDynamicsCompressor()
+      limiter.threshold.value = -1.5
+      limiter.knee.value = 0
+      limiter.ratio.value = 20
+      limiter.attack.value = 0.003
+      limiter.release.value = 0.25
       // mono fold-down nodes (used only when Mono audio is on)
       const splitter = ctx.createChannelSplitter(2)
       const gL = ctx.createGain(); gL.gain.value = 0.5
@@ -83,12 +94,16 @@ export default function AudioEngine() {
       for (let i = 0; i < filters.length - 1; i++) filters[i].connect(filters[i+1])
       filters[filters.length-1].connect(bass)
       bass.connect(analyser)
-      analyser.connect(ctx.destination)
+      analyser.connect(boost)
+      boost.connect(limiter)
+      limiter.connect(ctx.destination)
       ctxRef.current = ctx
       sourceRef.current = source
       filtersRef.current = filters
       bassRef.current = bass
       analyserRef.current = analyser
+      boostRef.current = boost
+      limiterRef.current = limiter
       monoRef.current = { splitter, gL, gR, sum, merger }
       audioBus.ctx = ctx
       audioBus.analyser = analyser
@@ -100,6 +115,13 @@ export default function AudioEngine() {
       ctxRef.current = null
     }
   }, [])
+
+  // volume boost (0 = 100%, 1 = 200%): real Web Audio gain, limited to prevent clipping
+  useEffect(() => {
+    if (boostRef.current) {
+      try { boostRef.current.gain.setTargetAtTime(1 + Math.max(0, Math.min(1, settings.volumeBoost || 0)), ctxRef.current?.currentTime || 0, 0.02) } catch { /* ignore */ }
+    }
+  }, [settings.volumeBoost])
 
   // mono audio routing
   useEffect(() => {

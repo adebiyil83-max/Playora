@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useStore } from '../store'
-import { Plus, Trash2, Music2, Play, X, ImagePlus, ListMusic, ArrowUpDown } from 'lucide-react'
+import { Plus, Trash2, Music2, Play, X, ImagePlus, ListMusic, ArrowUpDown, Video as VideoIcon } from 'lucide-react'
 import type { Playlist } from '../types'
 
 async function readArtwork(file: File): Promise<string> {
@@ -34,6 +35,10 @@ async function readArtwork(file: File): Promise<string> {
 export default function Playlists() {
   const playlists = useStore(s => s.playlists)
   const tracks = useStore(s => s.tracks)
+  const videos = useStore(s => s.videos)
+  const playVideo = useStore(s => s.playVideo)
+  const removeVideoFromPlaylist = useStore(s => s.removeVideoFromPlaylist)
+  const navigate = useNavigate()
   const savedQueues = useStore(s => s.savedQueues)
   const createPlaylist = useStore(s => s.createPlaylist)
   const deletePlaylist = useStore(s => s.deletePlaylist)
@@ -51,6 +56,7 @@ export default function Playlists() {
   const artRef = useRef<HTMLInputElement>(null)
 
   const sel = playlists.find(p => p.id === selected)
+  const selVideos = sel ? (sel.videoIds || []).map(vid => videos.find(v => v.id === vid)).filter(Boolean) as NonNullable<ReturnType<typeof videos.find>>[] : []
 
   const setArt = async (p: Playlist, file: File | undefined) => {
     if (!file) return
@@ -85,7 +91,7 @@ export default function Playlists() {
               <div className="media-thumb" style={{ background: p.artwork ? undefined : 'linear-gradient(135deg,#16a34a,#0d9488)' }}>
                 {p.artwork ? <img src={p.artwork} alt="" /> : <span style={{ fontSize: 40 }}>♫</span>}
               </div>
-              <div className="media-info"><div className="media-title">{p.name}</div><div className="media-sub">{p.trackIds.length} tracks</div></div>
+              <div className="media-info"><div className="media-title">{p.name}</div><div className="media-sub">{p.trackIds.length} songs{(p.videoIds || []).length > 0 ? ` · ${(p.videoIds || []).length} videos` : ''}</div></div>
             </div>
           ))}
         </div>
@@ -156,6 +162,22 @@ export default function Playlists() {
                   </div>
                 )
               })}
+            </div>
+          )}
+          {selVideos.length > 0 && (
+            <div style={{ marginTop: 12 }}>
+              <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--fg-muted)', marginBottom: 6 }}><VideoIcon size={12} style={{ verticalAlign: 'middle' }} /> Videos in this playlist</div>
+              {selVideos.map(v => (
+                <div key={v.id} className="list-row" onClick={() => { playVideo(v.id); navigate('/video/' + v.id) }} style={{ cursor: 'pointer' }}>
+                  <div className="thumb"><VideoIcon size={16} color="var(--fg-muted)" /></div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontWeight: 600, fontSize: 13, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{v.name}</div>
+                    <div style={{ fontSize: 11, color: 'var(--fg-muted)' }}>{v.folder || 'Video'}</div>
+                  </div>
+                  <Play size={14} />
+                  <button className="btn-icon" onClick={e => { e.stopPropagation(); removeVideoFromPlaylist(sel.id, v.id) }} aria-label={'Remove ' + v.name}><X size={14} /></button>
+                </div>
+              ))}
             </div>
           )}
         </div>

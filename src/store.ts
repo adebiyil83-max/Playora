@@ -57,7 +57,8 @@ const defaultSettings: AppSettings = {
   bottomNav: [...DEFAULT_BOTTOM_NAV],
   playerControls: [...DEFAULT_PLAYER_CONTROLS],
   gestures: { swipeSeek: true, doubleTapPlay: true, longPressFav: true },
-  videoColour: { brightness: 1, contrast: 1, saturation: 1, hue: 0 },
+  videoColour: { brightness: 1, contrast: 1, saturation: 1, hue: 0, sharpness: 0, warmth: 0 },
+  volumeBoost: 0,
   subtitlePrefs: { fontSize: 18, position: 'bottom', background: false, color: '#ffffff' },
   videoAudioOffsetMs: 0,
   opensubtitlesApiKey: '',
@@ -65,6 +66,9 @@ const defaultSettings: AppSettings = {
   opensubtitlesPassword: '',
   opensubtitlesProxyUrl: '',
   subtitleSearchLanguage: 'en',
+  aiEndpoint: 'https://api.openai.com/v1/chat/completions',
+  aiApiKey: '',
+  aiModel: 'gpt-4o-mini',
 }
 
 /** The ten listening environments. Each stores its own saved settings snapshot. */
@@ -137,8 +141,10 @@ interface AppState {
   deletePlaylist: (id: string) => void
   renamePlaylist: (id: string, name: string) => void
   setPlaylistArtwork: (id: string, artwork: string | null) => void
-  addToPlaylist: (playlistId: string, trackId: string) => void
+  addToPlaylist: (playlistId: string, trackId: string, videoId?: string) => void
   removeFromPlaylist: (playlistId: string, trackId: string) => void
+  addVideoToPlaylist: (playlistId: string, videoId: string) => void
+  removeVideoFromPlaylist: (playlistId: string, videoId: string) => void
   setPlaylistSharing: (id: string, patch: Partial<Pick<Playlist, 'visibility' | 'sharePermission' | 'sharedWith'>>) => void
   addPlaylistSuggestion: (playlistId: string, from: string, trackIds: string[], note?: string) => void
   removePlaylistSuggestion: (playlistId: string, suggestionId: string) => void
@@ -308,7 +314,7 @@ export const useStore = create<AppState>()(
 
       createPlaylist: (name) => {
         const id = uid()
-        set((s) => ({ playlists: [...s.playlists, { id, name, trackIds: [], createdAt: Date.now(), updatedAt: Date.now(), artwork: null, visibility: 'private', sharePermission: 'view', suggestions: [] }] }))
+        set((s) => ({ playlists: [...s.playlists, { id, name, trackIds: [], videoIds: [], createdAt: Date.now(), updatedAt: Date.now(), artwork: null, visibility: 'private', sharePermission: 'view', suggestions: [] }] }))
         return id
       },
       deletePlaylist: (id) => set((s) => ({ playlists: s.playlists.filter(p => p.id !== id) })),
@@ -318,9 +324,21 @@ export const useStore = create<AppState>()(
       setPlaylistArtwork: (id, artwork) => set((s) => ({
         playlists: s.playlists.map(p => p.id === id ? { ...p, artwork, updatedAt: Date.now() } : p),
       })),
-      addToPlaylist: (playlistId, trackId) => set((s) => ({
-        playlists: s.playlists.map(p => p.id === playlistId && !p.trackIds.includes(trackId)
-          ? { ...p, trackIds: [...p.trackIds, trackId], updatedAt: Date.now() } : p),
+      addToPlaylist: (playlistId, trackId, videoId) => set((s) => ({
+        playlists: s.playlists.map(p => {
+          if (p.id !== playlistId) return p
+          const trackIds = trackId && !p.trackIds.includes(trackId) ? [...p.trackIds, trackId] : p.trackIds
+          const videoIds = videoId && !(p.videoIds || []).includes(videoId) ? [...(p.videoIds || []), videoId] : (p.videoIds || [])
+          return { ...p, trackIds, videoIds, updatedAt: Date.now() }
+        }),
+      })),
+      addVideoToPlaylist: (playlistId, videoId) => set((s) => ({
+        playlists: s.playlists.map(p => p.id === playlistId && !(p.videoIds || []).includes(videoId)
+          ? { ...p, videoIds: [...(p.videoIds || []), videoId], updatedAt: Date.now() } : p),
+      })),
+      removeVideoFromPlaylist: (playlistId, videoId) => set((s) => ({
+        playlists: s.playlists.map(p => p.id === playlistId
+          ? { ...p, videoIds: (p.videoIds || []).filter(x => x !== videoId), updatedAt: Date.now() } : p),
       })),
       removeFromPlaylist: (playlistId, trackId) => set((s) => ({
         playlists: s.playlists.map(p => p.id === playlistId

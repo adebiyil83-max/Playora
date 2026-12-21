@@ -173,7 +173,7 @@ function TopBar() {
   return (
     <div className="topbar">
       <div className="logo" style={{ cursor: 'pointer' }} onClick={() => navigate('/')}>
-        <div className="logo-mark">▶</div>
+        <div className="logo-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18"><path d="M8.2 5.2v13.6L19.4 12z" fill="#fff"/></svg><i /></div>
         <span>PLAYORA</span>
       </div>
       <div className="searchbar">

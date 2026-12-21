@@ -7,10 +7,11 @@ import { nativeMediaSupported } from '../utils/nativeMedia'
 import {
   buildSeries, episodeLabel, nextEpisode, seriesInfoOf, videoCategoryOf,
 } from '../utils/videoOrg'
+import { VideoActionsMenu } from '../components/FileActions'
 import type { VideoCategory, VideoItem } from '../types'
 import {
   Play, Heart, Trash2, Upload, Search, Video as VideoIcon, FolderOpen, ArrowLeft,
-  CheckCircle2, Circle, Clock, ListVideo, Tv, Layers, Film, Clapperboard, ChevronRight,
+  CheckCircle2, Circle, Clock, ListVideo, Tv, Layers, Film, Clapperboard, ShieldCheck,
 } from 'lucide-react'
 
 const VIEWS = [
@@ -72,6 +73,9 @@ export default function Videos() {
   const [statusF, setStatusF] = useState<'all' | 'unwatched' | 'watched' | 'progress'>('all')
   const [sort, setSort] = useState<'name' | 'date' | 'duration' | 'size'>('name')
   const [toAdd, setToAdd] = useState('')
+  const [visibleLimit, setVisibleLimit] = useState(60)
+  const [toast, setToast] = useState('')
+  useEffect(() => { setVisibleLimit(60) }, [view, drill, q, formatF, statusF, sort])
 
   // Keep the view in the URL so Home shortcuts and back navigation open the right category.
   const setView = (next: View) => {
@@ -226,6 +230,8 @@ export default function Videos() {
           <span style={{ fontSize: 12, color: 'var(--fg-muted)', alignSelf: 'center' }}>{filtered.length} shown</span>
         </div>
       )}
+
+      {toast && <div className="card" style={{ padding: 10, marginBottom: 12, fontSize: 13, color: 'var(--accent)' }} role="status">{toast}</div>}
 
       {videos.length === 0 && (
         <div className="card" style={{ padding: 12, marginBottom: 12, fontSize: 13, color: 'var(--fg-muted)' }}>
@@ -411,15 +417,19 @@ export default function Videos() {
               ? 'Add your device Movies folder to scan it automatically, or pick files with "Add videos".'
               : emptyText[view] || 'No videos match this view, filter or search.'}
           </p>
-          {videos.length === 0 && (
+          {toast && <div className="card" style={{ padding: 10, marginBottom: 12, fontSize: 13, color: 'var(--accent)' }} role="status">{toast}</div>}
+
+      {videos.length === 0 && (
             <div className="row" style={{ gap: 8, justifyContent: 'center', marginTop: 10 }}>
               <button className="btn btn-primary" onClick={() => fileRef.current?.click()}><Upload size={15} /> Add videos</button>
             </div>
           )}
         </div>
       ) : (
+        <>
+        {toast && <div className="card" style={{ padding: 10, marginBottom: 12, fontSize: 13, color: 'var(--accent)' }} role="status">{toast}</div>}
         <div className="grid">
-          {filtered.map(v => {
+          {filtered.slice(0, visibleLimit).map(v => {
             const cat = videoCategoryOf(v)
             const info = seriesInfoOf(v)
             return (
@@ -429,6 +439,9 @@ export default function Videos() {
                   <div className="play-overlay"><Play size={28} color="white" /></div>
                   {v.duration > 0 && (
                     <span style={{ position: 'absolute', right: 6, bottom: 8, background: 'rgba(0,0,0,.78)', color: '#fff', fontSize: 11, padding: '1px 6px', borderRadius: 6 }}>{formatTime(v.duration)}</span>
+                  )}
+                  {v.isPrivate && (
+                    <span className="private-badge"><ShieldCheck size={11} /> Private</span>
                   )}
                   {v.watched && (
                     <span style={{ position: 'absolute', left: 6, top: 6, background: 'var(--accent)', color: 'var(--accent-ink)', fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 6 }}>Completed</span>
@@ -479,11 +492,17 @@ export default function Videos() {
                       <Trash2 size={14} />
                     </button>
                   )}
-                  <span style={{ marginLeft: 'auto', color: 'var(--fg-muted)', display: 'inline-flex' }}><ChevronRight size={15} /></span>
+                  <span style={{ marginLeft: 'auto' }}><VideoActionsMenu video={v} onToast={setToast} /></span>
                 </div>
               </div>
             )
           })}
+        </div>
+        </>
+      )}
+      {filtered.length > visibleLimit && (
+        <div className="show-more-row">
+          <button type="button" className="btn btn-ghost" onClick={() => setVisibleLimit(n => n + 60)}>Show more videos ({filtered.length - visibleLimit} left)</button>
         </div>
       )}
     </div>

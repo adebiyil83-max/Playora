@@ -109,6 +109,8 @@ export interface PlayoraNativeBridge {
   enterPip?: () => void
   /** Android: full media session (notification / lock screen / Bluetooth) update. */
   updateMediaSessionFull?: (payloadJson: string) => void
+  /** Android: file actions (share, delete, rename, private folder, convert audio, trim, tags). Answer goes to window.__playoraFileResult. */
+  startFileAction?: (payloadJson: string, requestId: string) => void
 }
 
 export function getNative(): PlayoraNativeBridge | null {
