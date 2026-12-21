@@ -5,7 +5,7 @@ import { formatTime } from '../utils/format'
 import { nextEpisode, previousEpisode, seriesInfoOf, episodeLabel } from '../utils/videoOrg'
 import { refreshNativeStreamUrls } from '../utils/nativeMedia'
 import {
-  hasNative, nativeCast, nativeGetVolume, nativeSetVolume, nativeSetScreenBrightness, nativeSetOrientation,
+  hasNative, nativeCast, nativeGetVolume, nativeSetVolume, nativeSetScreenBrightness, nativeSetOrientation, nativeSetImmersive,
   nativeStartMediaSession, nativeStopMediaSession, nativeSetPipEnabled, nativeEnterPip,
   nativeRequestNotificationPermission, nativeSaveScreenshot, nativeUpdateMediaSessionFull, nativeUpdateWidget,
   nativeSubtitleHash,
@@ -23,21 +23,24 @@ import {
 import {
   X, Play, Pause, Maximize, Minimize, Lock, RotateCcw, ArrowLeft, ChevronLeft, ChevronRight, Sun, MoreVertical,
   AudioLines, CheckCircle2, Circle, BookmarkPlus, Bookmark, SkipForward, SkipBack, Cast, ListVideo, Camera,
-  PictureInPicture2, Layers, Moon, Repeat, SlidersHorizontal, FlipHorizontal, Smartphone,
+  PictureInPicture2, Layers, Moon, Repeat, SlidersHorizontal, FlipHorizontal,
   VolumeX, Volume2, Headphones, Gauge, FastForward, Monitor, AlignLeft, Info, ZoomIn, Subtitles as SubIcon,
   Search, Download, Globe, Palette, Sparkles, Wand2, Languages, FileText, RotateCw,
 } from 'lucide-react'
 import { aiConfigured, translateCuesAi, translateCuesBasic, TRANSLATION_LANGUAGES, translationLanguageLabel } from '../utils/aiSubs'
 
-type Panel = 'speed' | 'cc' | 'audio' | 'aspect' | 'subsync' | 'eq' | 'enhance' | null
+type Panel = 'speed' | 'cc' | 'audio' | 'aspect' | 'zoom' | 'subsync' | 'eq' | 'enhance' | null
 type Side = 'left' | 'center' | 'right'
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
-const ZOOMS = [1, 1.25, 1.5, 2]
+const ZOOMS = [0.6, 0.8, 1, 1.02, 1.25, 1.5, 2]
+const MIN_ZOOM = 0.5
+const MAX_ZOOM = 3
+const fmtZoom = (z: number) => (Math.round(z * 100) / 100).toFixed(2) + 'x'
 
-function ToolBtn({ icon: Icon, label, onClick, active, badge }: { icon: any; label: string; onClick: () => void; active?: boolean; badge?: string }) {
+function ToolBtn({ icon: Icon, label, onClick, active, badge, title }: { icon: any; label: string; onClick: () => void; active?: boolean; badge?: string; title?: string }) {
   return (
-    <button type="button" className={'vp-tool' + (active ? ' active' : '')} onClick={(e) => { e.stopPropagation(); onClick() }} title={label} aria-label={label}>
+    <button type="button" className={'vp-tool' + (active ? ' active' : '')} onClick={(e) => { e.stopPropagation(); onClick() }} title={title || label} aria-label={label}>
       <span className="vp-tool-circle"><Icon size={16} />{badge && <span className="vp-tool-badge">{badge}</span>}</span>
       <span className="vp-tool-label">{label}</span>
     </button>
@@ -106,7 +109,7 @@ export default function VideoPlayerPage() {
   const [castNote, setCastNote] = useState('')
   const [nightMode, setNightMode] = useState(false)
   const [mirror, setMirror] = useState(false)
-  const [aspect, setAspect] = useState<'contain' | 'cover' | 'fill'>('contain')
+  const [aspect, setAspect] = useState<'contain' | 'cover' | 'fill' | 'original'>('contain')
   const [muted, setMuted] = useState(false)
   const [bgPlay, setBgPlay] = useState(false)
   const [abA, setAbA] = useState<number | null>(null)
@@ -115,6 +118,7 @@ export default function VideoPlayerPage() {
   const [vol, setVol] = useState(1)
   const [bassBoost, setBassBoost] = useState(0)
   const [zoom, setZoom] = useState(1)
+  const [picRect, setPicRect] = useState<{ left: number; top: number; width: number; height: number } | null>(null)
   const [panel, setPanel] = useState<Panel>(null)
   const [holdSpeed, setHoldSpeed] = useState(false)
   const [seekFeedback, setSeekFeedback] = useState<{ side: Side; text: string; id: number } | null>(null)
@@ -174,6 +178,8 @@ export default function VideoPlayerPage() {
   const gestureHudTimer = useRef<number | null>(null)
   const swipeSeekRef = useRef<{ delta: number; target: number; from: number } | null>(null)
   const gestureRef = useRef<{ x: number; y: number; startTime: number; mode: 'none' | 'seek' | 'bright' | 'vol'; startVol: number; startBright: number } | null>(null)
+  const pinchRef = useRef<{ startDist: number; startZoom: number } | null>(null)
+  const pinchingRef = useRef(false)
 
   durationRef.current = duration
   showControlsRef.current = showControls
@@ -226,6 +232,11 @@ export default function VideoPlayerPage() {
   const activeSubKey = choiceKey(subChoice)
   const activeSub = subChoice.kind !== 'off'
   const applySubtitleChoice = (choice: SubtitleChoice) => {
+    // Replace the active subtitle. Drop the old cues and text at once, so the old external
+    // subtitle can never stay visible together with the new one. Saved subtitle files stay
+    // on the phone and remain available in the subtitle menu.
+    cuesRef.current = []
+    setSubtitleText('')
     setSubChoice(choice)
     if (video) {
       saveSubtitleChoice(video.id, choice)
@@ -269,7 +280,7 @@ export default function VideoPlayerPage() {
       })
       .catch(() => { if (alive) setSubNotice('The subtitle file could not be read.') })
     return () => { alive = false }
-  }, [subChoice.kind, subChoice.kind === 'embedded' ? subChoice.index : '', subChoice.kind === 'url' ? subChoice.url : '', subChoice.kind === 'inline' ? subChoice.name : '', embeddedTracks, video?.id])
+  }, [subChoice.kind, subChoice.kind === 'embedded' ? subChoice.index : '', subChoice.kind === 'url' ? subChoice.url : '', subChoice.kind === 'inline' ? subChoice.name + ':' + subChoice.text.length + ':' + subChoice.text.charCodeAt(0) + ':' + subChoice.text.charCodeAt(Math.floor(subChoice.text.length / 2)) : '', embeddedTracks, video?.id])
 
   // ---- controls auto-hide: 4 seconds of inactivity while playing ----
   const HIDE_AFTER_MS = 4000
@@ -372,6 +383,15 @@ export default function VideoPlayerPage() {
     return () => document.removeEventListener('fullscreenchange', onFs)
   }, [])
 
+  // Android immersive playback: hide the status bar and navigation bar while a video is open.
+  // The normal system bars come back when the player closes (Back, floating player, delete).
+  useEffect(() => {
+    if (hasNative('setImmersive')) { try { nativeSetImmersive(true) } catch { /* ignore */ } }
+    return () => {
+      if (hasNative('setImmersive')) { try { nativeSetImmersive(false) } catch { /* ignore */ } }
+    }
+  }, [])
+
   useEffect(() => () => {
     if (hideTimer.current !== null) window.clearTimeout(hideTimer.current)
     if (pendingSingleRef.current !== null) window.clearTimeout(pendingSingleRef.current)
@@ -419,6 +439,7 @@ export default function VideoPlayerPage() {
     cuesRef.current = []
     setNextUp(null); setCountdown(null); setCastNote(''); setShowCast(false); setTranslateOpen(null); setTranslateNotice('')
     setAbA(null); setAbB(null); setPanel(null); panelRef.current = null
+    setZoom(1); setAspect('contain')
     setDragTime(null); setDragStart(null); setDragging(false); draggingRef.current = false
     v.load()
     const videoId = video.id
@@ -805,6 +826,58 @@ export default function VideoPlayerPage() {
     return () => document.removeEventListener('visibilitychange', onVis)
   }, [bgPlay])
 
+  // The visible movie picture inside the player area. Subtitles use this rectangle so they stay
+  // on the picture itself, not in the black space below it in portrait or beside it in landscape.
+  const recomputePicRect = () => {
+    const el = wrapRef.current
+    const v = vref.current
+    if (!el) { setPicRect(null); return }
+    const w = el.clientWidth
+    const h = el.clientHeight
+    if (w <= 0 || h <= 0) return
+    const vw = v?.videoWidth || video?.width || 16
+    const vh = v?.videoHeight || video?.height || 9
+    let dw = w
+    let dh = h
+    if (aspect !== 'fill') {
+      const s = aspect === 'cover' ? Math.max(w / vw, h / vh) : Math.min(w / vw, h / vh)
+      dw = vw * s
+      dh = vh * s
+    }
+    dw *= zoom
+    dh *= zoom
+    const left = Math.max(0, (w - dw) / 2)
+    const top = Math.max(0, (h - dh) / 2)
+    const right = Math.min(w, (w + dw) / 2)
+    const bottom = Math.min(h, (h + dh) / 2)
+    const next = { left, top, width: Math.max(1, right - left), height: Math.max(1, bottom - top) }
+    setPicRect(cur => (cur && Math.abs(cur.left - next.left) < 0.5 && Math.abs(cur.top - next.top) < 0.5 && Math.abs(cur.width - next.width) < 0.5 && Math.abs(cur.height - next.height) < 0.5 ? cur : next))
+  }
+
+  useEffect(() => {
+    recomputePicRect()
+    const el = wrapRef.current
+    const v = vref.current
+    let ro: ResizeObserver | null = null
+    try {
+      if (el && typeof ResizeObserver !== 'undefined') {
+        ro = new ResizeObserver(() => recomputePicRect())
+        ro.observe(el)
+      }
+    } catch { /* ignore */ }
+    window.addEventListener('resize', recomputePicRect)
+    window.addEventListener('orientationchange', recomputePicRect)
+    v?.addEventListener('resize', recomputePicRect)
+    v?.addEventListener('loadedmetadata', recomputePicRect)
+    return () => {
+      try { ro?.disconnect() } catch { /* ignore */ }
+      window.removeEventListener('resize', recomputePicRect)
+      window.removeEventListener('orientationchange', recomputePicRect)
+      v?.removeEventListener('resize', recomputePicRect)
+      v?.removeEventListener('loadedmetadata', recomputePicRect)
+    }
+  }, [aspect, zoom, orientTick, video?.id, duration, pipActive])
+
   if (!video) {
     return <div className="empty"><h3>Video not found</h3><button className="btn btn-primary" onClick={() => navigate('/videos')}>Back</button></div>
   }
@@ -980,9 +1053,10 @@ export default function VideoPlayerPage() {
     }
     bump()
   }
-  const cycleOrientation = async () => {
-    const order: ('auto' | 'landscape' | 'portrait')[] = ['auto', 'landscape', 'portrait']
-    await setOrientationMode(order[(order.indexOf(orientationLock) + 1) % order.length])
+  /** Switch directly between portrait and landscape. Playback keeps going. */
+  const toggleOrientation = async () => {
+    const isLandscape = typeof window !== 'undefined' && window.innerWidth > window.innerHeight
+    await setOrientationMode(isLandscape ? 'portrait' : 'landscape')
   }
 
   const toggleBgPlay = () => {
@@ -1017,8 +1091,8 @@ export default function VideoPlayerPage() {
     else { setAbA(null); setAbB(null) }
   }
 
-  const cycleZoom = () => {
-    setZoom(z => ZOOMS[(ZOOMS.indexOf(z) + 1) % ZOOMS.length])
+  const setZoomLevel = (z: number) => {
+    setZoom(Math.round(Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z)) * 100) / 100)
   }
 
   const handleSubtitleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1375,6 +1449,17 @@ export default function VideoPlayerPage() {
   const onTouchStart = (e: React.TouchEvent) => {
     const target = e.target as HTMLElement
     if (target.closest?.('[data-player-ui]')) return
+    // Two fingers on the video = pinch to zoom the picture. One finger keeps its normal gestures.
+    if (e.touches.length >= 2) {
+      cancelHold()
+      touchStart.current = null
+      gestureRef.current = null
+      const a = e.touches[0]
+      const b = e.touches[1]
+      pinchRef.current = { startDist: Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)), startZoom: zoom }
+      pinchingRef.current = true
+      return
+    }
     const t = e.touches[0]
     if (lockedRef.current) {
       touchStart.current = { x: t.clientX, y: t.clientY }
@@ -1395,6 +1480,16 @@ export default function VideoPlayerPage() {
   }
 
   const onTouchMove = (e: React.TouchEvent) => {
+    if (pinchingRef.current && e.touches.length >= 2) {
+      const p = pinchRef.current
+      if (p) {
+        const a = e.touches[0]
+        const b = e.touches[1]
+        const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
+        setZoomLevel(p.startZoom * (dist / p.startDist))
+      }
+      return
+    }
     const g = gestureRef.current
     if (!touchStart.current || lockedRef.current || !g) return
     const t = e.touches[0]
@@ -1451,6 +1546,14 @@ export default function VideoPlayerPage() {
     lastTouchEndRef.current = Date.now()
     const target = e.target as HTMLElement
     if (target.closest?.('[data-player-ui]')) return
+    // End of a pinch: never treat the finger lift as a tap, seek or play/pause command.
+    if (pinchingRef.current) {
+      pinchingRef.current = false
+      pinchRef.current = null
+      touchStart.current = null
+      gestureRef.current = null
+      return
+    }
     const wasHolding = isHoldingRef.current
     cancelHold()
     const g = gestureRef.current
@@ -1486,6 +1589,8 @@ export default function VideoPlayerPage() {
     gestureRef.current = null
     swipeSeekRef.current = null
     setSwipeSeek(null)
+    pinchRef.current = null
+    pinchingRef.current = false
   }
 
   const onSurfaceClick = (e: React.MouseEvent) => {
@@ -1663,10 +1768,29 @@ export default function VideoPlayerPage() {
         )}
         {panel === 'aspect' && (
           <div className="vp-panel-row">
-            <span className="vp-panel-title">Aspect ratio</span>
-            {(['contain', 'cover', 'fill'] as const).map(a => (
-              <button key={a} type="button" className={'vp-chip' + (aspect === a ? ' active' : '')} onClick={() => { setAspect(a); bump() }}>{a === 'contain' ? 'Fit (contain)' : a === 'cover' ? 'Crop (cover)' : 'Stretch (fill)'}</button>
+            <span className="vp-panel-title">Fit Screen</span>
+            {(['contain', 'cover', 'fill', 'original'] as const).map(a => (
+              <button key={a} type="button" className={'vp-chip' + (aspect === a ? ' active' : '')} onClick={() => { setAspect(a); bump() }}>{a === 'contain' ? 'Fit' : a === 'cover' ? 'Fill' : a === 'fill' ? 'Stretch' : 'Original'}</button>
             ))}
+            <div className="vp-panel-note" style={{ width: '100%' }}>Fit shows the whole picture. Fill fills the screen and crops the edges. Stretch fills the screen and may change the shape. Original keeps the video's own aspect ratio. Fit is the default and never stretches the movie.</div>
+          </div>
+        )}
+        {panel === 'zoom' && (
+          <div className="vp-zoom-panel">
+            <div className="vp-panel-row">
+              <span className="vp-panel-title">Video zoom</span>
+              <span className="vp-panel-value">{fmtZoom(zoom)}</span>
+              <button type="button" className="vp-chip" onClick={() => { setZoom(1); bump() }} disabled={zoom === 1}>Reset</button>
+            </div>
+            <div className="vp-panel-row">
+              {ZOOMS.map(z => (
+                <button key={z} type="button" className={'vp-chip' + (Math.abs(zoom - z) < 0.005 ? ' active' : '')} onClick={() => { setZoomLevel(z); bump() }}>{fmtZoom(z)}</button>
+              ))}
+            </div>
+            <div className="vp-panel-row">
+              <input className="range" type="range" min={MIN_ZOOM} max={MAX_ZOOM} step={0.01} value={zoom} aria-label="Zoom level" onChange={e => { setZoomLevel(+e.target.value); bump() }} />
+            </div>
+            <div className="vp-panel-note">Zoom changes the displayed picture size only. It does not change playback speed. 1.00x is the normal size. You can also pinch two fingers on the video to zoom. The video stays centred.</div>
           </div>
         )}
         {panel === 'subsync' && (
@@ -1771,26 +1895,44 @@ export default function VideoPlayerPage() {
           playsInline
           muted={muted}
           style={{
-            width: '100%', height: '100%', maxHeight: '100%', objectFit: aspect === 'fill' ? 'fill' : aspect,
+            width: '100%', height: '100%', maxHeight: '100%', objectFit: aspect === 'fill' ? 'fill' : aspect === 'original' ? 'contain' : aspect,
             transform: `${mirror ? 'scaleX(-1)' : ''}${zoom !== 1 ? ' scale(' + zoom + ')' : ''}`.trim() || undefined,
+            transformOrigin: 'center center',
             filter: sharp > 0 ? 'url(#playora-sharpen)' : undefined,
             background: '#000',
           }}
         />
 
-        {subtitleText && (
-          <div style={{
-            position: 'absolute',
-            ...(sp.position === 'top' ? { top: pipActive ? 24 : 150 } : sp.position === 'center' ? { top: '44%' } : { bottom: pipActive ? 24 : 130 }),
-            left: 0, right: 0, textAlign: 'center', color: sp.color || '#ffffff', fontSize: pipActive ? Math.max(12, Math.round(sp.fontSize * 0.6)) : sp.fontSize,
-            fontWeight: 600, lineHeight: 1.35, whiteSpace: 'pre-line',
-            textShadow: '0 2px 4px #000, 0 0 2px #000, 0 0 6px rgba(0,0,0,.9)',
-            padding: sp.background ? '4px 10px' : '0 12px', background: sp.background ? 'rgba(0,0,0,.68)' : undefined,
-            margin: sp.background ? '0 18px' : undefined, borderRadius: 6, pointerEvents: 'none', zIndex: 2,
-          }}>
-            {subtitleText}
-          </div>
-        )}
+        {subtitleText && (() => {
+          // Subtitles stay inside the actual visible movie picture, also in portrait when a
+          // landscape movie has black space above and below.
+          const el = wrapRef.current
+          const rect = picRect || (el ? { left: 0, top: 0, width: el.clientWidth, height: el.clientHeight } : null)
+          if (!rect) return null
+          const edge = Math.max(8, Math.min(36, Math.round(rect.height * 0.05)))
+          const posStyle: React.CSSProperties = sp.position === 'top'
+            ? { top: pipActive ? 10 : edge }
+            : sp.position === 'center'
+              ? { top: '50%', transform: 'translateY(-50%)' }
+              : { bottom: pipActive ? 10 : edge }
+          return (
+            <div
+              data-subtitle-layer
+              style={{ position: 'absolute', left: rect.left, top: rect.top, width: rect.width, height: rect.height, overflow: 'hidden', pointerEvents: 'none', zIndex: 2 }}
+            >
+              <div style={{
+                position: 'absolute', left: 0, right: 0, textAlign: 'center', ...posStyle,
+                color: sp.color || '#ffffff', fontSize: pipActive ? Math.max(12, Math.round(sp.fontSize * 0.6)) : sp.fontSize,
+                fontWeight: 600, lineHeight: 1.35, whiteSpace: 'pre-line',
+                textShadow: '0 2px 4px #000, 0 0 2px #000, 0 0 6px rgba(0,0,0,.9)',
+                padding: sp.background ? '4px 10px' : '0 10px', background: sp.background ? 'rgba(0,0,0,.68)' : undefined,
+                margin: sp.background ? '0 8px' : undefined, borderRadius: 6,
+              }}>
+                {subtitleText}
+              </div>
+            </div>
+          )
+        })()}
 
         {/* +10s / -10s feedback and centre play/pause feedback */}
         {seekFeedback && (
@@ -1887,6 +2029,7 @@ export default function VideoPlayerPage() {
               </div>
               {/* Compact shortcuts: core controls plus the arrow that expands the rest */}
               <div className="vp-tools" role="toolbar" aria-label="Video shortcuts">
+                <ToolBtn icon={RotateCw} label="Rotate" active={orientationLock !== 'auto'} badge={landscape ? 'L' : 'P'} title={landscape ? 'Rotate to portrait' : 'Rotate to landscape'} onClick={() => { void toggleOrientation() }} />
                 <ToolBtn icon={muted ? VolumeX : Volume2} label="Mute" active={muted} onClick={() => { toggleMute(); bump() }} />
                 <ToolBtn icon={Headphones} label="Background Play" active={bgPlay} onClick={() => { toggleBgPlay() }} />
                 <ToolBtn icon={Gauge} label="Playback Speed" onClick={() => openPanel('speed')} badge={speed !== 1 ? speed + 'x' : undefined} />
@@ -1912,9 +2055,8 @@ export default function VideoPlayerPage() {
                   <ToolBtn icon={Volume2} label="Volume Boost" active={(settings.volumeBoost || 0) > 0} badge={(settings.volumeBoost || 0) > 0 ? Math.round(100 + (settings.volumeBoost || 0) * 100) + '%' : undefined} onClick={() => { ensureAudioGraph(); openPanel('eq') }} />
                   <ToolBtn icon={Palette} label="Enhancer" active={panel === 'enhance'} onClick={() => openPanel('enhance')} />
                   <ToolBtn icon={FlipHorizontal} label="Mirror" active={mirror} onClick={() => { setMirror(m => !m); bump() }} />
-                  <ToolBtn icon={Smartphone} label="Rotate" active={orientationLock !== 'auto'} onClick={() => { void cycleOrientation() }} badge={orientationLock === 'portrait' ? 'P' : orientationLock === 'landscape' ? 'L' : undefined} />
-                  <ToolBtn icon={ZoomIn} label="Zoom" active={zoom !== 1} onClick={() => { cycleZoom(); bump() }} badge={zoom !== 1 ? zoom + 'x' : undefined} />
-                  <ToolBtn icon={Monitor} label="Aspect Ratio" active={aspect !== 'contain'} onClick={() => openPanel('aspect')} />
+                  <ToolBtn icon={ZoomIn} label="Zoom" active={zoom !== 1} onClick={() => openPanel('zoom')} badge={zoom !== 1 ? fmtZoom(zoom) : undefined} />
+                  <ToolBtn icon={Monitor} label="Fit Screen" active={aspect !== 'contain'} onClick={() => openPanel('aspect')} badge={aspect === 'cover' ? 'Fill' : aspect === 'fill' ? 'Stretch' : aspect === 'original' ? 'Orig' : undefined} />
                   <ToolBtn icon={AlignLeft} label="Sub Sync" active={(settings.subtitleOffset || 0) !== 0} onClick={() => openPanel('subsync')} />
                   <ToolBtn icon={AudioLines} label="Audio Track" onClick={() => openPanel('audio')} />
                   <ToolBtn icon={Info} label="Video Info" onClick={() => { setShowInfo(true); bump() }} />
@@ -2088,7 +2230,9 @@ export default function VideoPlayerPage() {
             <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => setSettings({ videoColour: { brightness: 1, contrast: 1, saturation: 1, hue: 0, sharpness: 0, warmth: 0 } })}>Reset colour</button>
             <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => openPanel('enhance')}><Palette size={13} /> Open Video Enhancer</button>
             <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={floatPlayer}>Floating player (across PLAYORA pages)</button>
-            <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => { toggleFullscreen(); bump() }}>{fullscreen ? <Minimize size={13} /> : <Maximize size={13} />} {fullscreen ? 'Exit fullscreen' : 'Fullscreen'}</button>
+            {!hasNative('setImmersive') && (
+              <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => { toggleFullscreen(); bump() }}>{fullscreen ? <Minimize size={13} /> : <Maximize size={13} />} {fullscreen ? 'Exit fullscreen' : 'Fullscreen'}</button>
+            )}
             <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => { void togglePip(); bump() }}><PictureInPicture2 size={13} /> Picture in picture</button>
             <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => { void startCast(); bump() }}><Cast size={13} /> Cast</button>
           </div>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Routes, Route, useNavigate, Navigate } from 'react-router-dom'
+import { Routes, Route, useNavigate, useLocation, Navigate } from 'react-router-dom'
 import { useStore } from './store'
 import BottomNav from './components/BottomNav'
 import PlayerBar from './components/PlayerBar'
@@ -55,10 +55,20 @@ import FloatingVideo from './components/FloatingVideo'
 import Favourites from './pages/Favourites'
 import FolderPage from './pages/FolderPage'
 import { ensureDefaultProfile } from './utils/userProfiles'
+import { hasNative, nativeSetImmersive, nativeSetOrientation } from './utils/native'
 
 export default function App() {
   const settings = useStore(s => s.settings)
   const [fullPlayerTab, setFullPlayerTab] = useState<PlayerTab | null>(null)
+  const location = useLocation()
+
+  // Outside the video player: show the Android system bars and keep the app in portrait.
+  // The player turns immersive mode on and restores these when it closes.
+  useEffect(() => {
+    if (/^\/video\//.test(location.pathname)) return
+    if (hasNative('setImmersive')) { try { nativeSetImmersive(false) } catch { /* ignore */ } }
+    if (hasNative('setOrientation')) { try { nativeSetOrientation('default') } catch { /* ignore */ } }
+  }, [location.pathname])
 
   useEffect(() => {
     // make sure a user profile exists for the multi-profile feature (does not change data)

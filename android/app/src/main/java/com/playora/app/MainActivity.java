@@ -35,6 +35,8 @@ import java.util.HashMap;
 import java.util.Map;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.View;
+import android.view.Window;
 import android.view.WindowManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -65,6 +67,9 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 
 import java.lang.ref.WeakReference;
 
@@ -123,6 +128,7 @@ public class MainActivity extends AppCompatActivity {
     // ---------------- Picture-in-Picture ----------------
     public static final String ACTION_PIP = "com.playora.app.PIP_ACTION";
     private boolean pipEnabled = false;
+    private boolean immersiveMode = false;
     private int pipWidth = 16;
     private int pipHeight = 9;
     private boolean pipPlaying = false;
@@ -327,6 +333,8 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         Log.i(TAG, "onCreate sdk=" + Build.VERSION.SDK_INT + " release=" + Build.VERSION.RELEASE);
         current = new WeakReference<>(this);
+        // Normal PLAYORA pages are portrait. The video player switches to sensor rotation itself.
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         setContentView(R.layout.activity_main);
         webView = findViewById(R.id.webview);
 
@@ -1668,7 +1676,7 @@ public class MainActivity extends AppCompatActivity {
             });
         }
 
-        /** 'auto' follows the phone rotation (user setting), 'landscape' and 'portrait' lock, 'default' resets. */
+        /** 'auto' follows the phone rotation (both landscape sides), 'landscape' and 'portrait' lock, 'default' returns to portrait. */
         @JavascriptInterface
         public void setOrientation(final String mode) {
             runOnUiThread(() -> {
@@ -1677,13 +1685,19 @@ public class MainActivity extends AppCompatActivity {
                     if ("landscape".equals(mode)) o = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
                     else if ("portrait".equals(mode)) o = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
                     else if ("auto".equals(mode)) o = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR;
-                    else o = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+                    else o = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
                     setRequestedOrientation(o);
                     Log.i(TAG, "orientation mode=" + mode);
                 } catch (Throwable t) {
                     Log.w(TAG, "setOrientation failed", t);
                 }
             });
+        }
+
+        /** Immersive full-screen video: true hides the status bar and navigation bar, false restores them. */
+        @JavascriptInterface
+        public void setImmersive(final boolean enabled) {
+            applyImmersive(enabled);
         }
 
         @JavascriptInterface
@@ -2498,6 +2512,79 @@ public class MainActivity extends AppCompatActivity {
             return "http://127.0.0.1:" + mediaPort + "/media?u=" + URLEncoder.encode(uri, "UTF-8");
         } catch (Exception e) {
             return uri;
+        }
+    }
+
+    /**
+     * Immersive playback. With decorFitsSystemWindows(false) the WebView fills the whole screen
+     * (also behind the display cutout) and the system bars are hidden. They come back when the
+     * video player closes. BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE lets the user swipe them in.
+     */
+    private void applyImmersive(final boolean on) {
+        runOnUiThread(() -> {
+            try {
+                immersiveMode = on;
+                Window window = getWindow();
+                WindowCompat.setDecorFitsSystemWindows(window, !on);
+                WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, window.getDecorView());
+                if (controller != null) {
+                    controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    if (on) controller.hide(WindowInsetsCompat.Type.systemBars());
+                    else controller.show(WindowInsetsCompat.Type.systemBars());
+                }
+                if (Build.VERSION.SDK_INT >= 28) {
+                    WindowManager.LayoutParams lp = window.getAttributes();
+                    lp.layoutInDisplayCutoutMode = on
+                            ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                            : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+                    window.setAttributes(lp);
+                }
+                if (Build.VERSION.SDK_INT < 30) {
+                    View decor = window.getDecorView();
+                    decor.setSystemUiVisibility(on
+                            ? (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION)
+                            : View.SYSTEM_UI_FLAG_VISIBLE);
+                }
+                Log.i(TAG, "immersive=" + on);
+            } catch (Throwable t) {
+                Log.w(TAG, "applyImmersive failed", t);
+            }
+        });
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (immersiveMode) applyImmersive(true);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        // Android shows the bars again after a dialog or a return from the background. Hide them again.
+        if (hasFocus && immersiveMode) {
+            final Window window = getWindow();
+            final View decor = window.getDecorView();
+            decor.post(() -> {
+                if (!immersiveMode) return;
+                try {
+                    WindowCompat.setDecorFitsSystemWindows(window, false);
+                    WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, decor);
+                    if (controller != null) {
+                        controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                        controller.hide(WindowInsetsCompat.Type.systemBars());
+                    }
+                    if (Build.VERSION.SDK_INT < 30) {
+                        decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "immersive refocus failed", t);
+                }
+            });
         }
     }
 

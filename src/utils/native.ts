@@ -87,8 +87,10 @@ export interface PlayoraNativeBridge {
   setVolume?: (value: number) => void
   /** Android: screen brightness 0..1, or -1 for the system default. */
   setScreenBrightness?: (value: number) => void
-  /** Android: 'auto' follows phone rotation, 'landscape' / 'portrait' lock, 'default' resets. */
+  /** Android: 'auto' follows phone rotation, 'landscape' / 'portrait' lock, 'default' returns to portrait. */
   setOrientation?: (mode: string) => void
+  /** Android: hide the system bars (status + navigation) for full-screen video playback, or restore them. */
+  setImmersive?: (enabled: boolean) => void
   /** Android: notification permission for the background playback notification (Android 13+). */
   requestNotificationPermission?: () => void
   /** Android: start / update the foreground media playback service and notification. */
@@ -458,6 +460,7 @@ export const nativeGetVolume = () => call<number>('getVolume')
 export const nativeSetVolume = (value: number) => call<void>('setVolume', value)
 export const nativeSetScreenBrightness = (value: number) => call<void>('setScreenBrightness', value)
 export const nativeSetOrientation = (mode: 'auto' | 'landscape' | 'portrait' | 'default') => call<void>('setOrientation', mode)
+export const nativeSetImmersive = (enabled: boolean) => call<void>('setImmersive', enabled)
 export const nativeRequestNotificationPermission = () => call<void>('requestNotificationPermission')
 export const nativeStartMediaSession = (title: string, playing: boolean, hasPrev: boolean, hasNext: boolean) =>
   call<void>('startMediaSession', title, playing, hasPrev, hasNext)
