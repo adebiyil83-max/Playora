@@ -27,13 +27,14 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
 
 const CATEGORY_LABEL: Record<string, string> = { movie: 'Movie', series: 'Series', short: 'Short video' }
 
-export function VideoActionsMenu({ video, onToast }: { video: VideoItem; onToast?: (m: string) => void }) {
+export function VideoActionsMenu({ video, onToast, startOpen, hideTrigger, onDismiss }: { video: VideoItem; onToast?: (m: string) => void; startOpen?: boolean; hideTrigger?: boolean; onDismiss?: () => void }) {
   const updateVideo = useStore(s => s.updateVideo)
   const removeVideo = useStore(s => s.removeVideo)
+  const toggleFav = useStore(s => s.toggleFavoriteVideo)
   const playlists = useStore(s => s.playlists)
   const createPlaylist = useStore(s => s.createPlaylist)
   const addVideoToPlaylist = useStore(s => s.addVideoToPlaylist)
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(!!startOpen)
   const [dialog, setDialog] = useState<DialogState>(null)
   const [input, setInput] = useState('')
   const [trimStart, setTrimStart] = useState('0')
@@ -41,19 +42,20 @@ export function VideoActionsMenu({ video, onToast }: { video: VideoItem; onToast
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
 
-  const done = (m: string) => { setOpen(false); setDialog(null); setBusy(false); setMsg(''); onToast?.(m) }
+  const done = (m: string) => { setOpen(false); setDialog(null); setBusy(false); setMsg(''); onToast?.(m); if (startOpen) onDismiss?.() }
   const openDialog = (kind: string) => {
     setOpen(false); setMsg(''); setBusy(false); setDialog({ kind })
     if (kind === 'rename') setInput(video.fileName || video.name)
     if (kind === 'playlist') setInput('')
     if (kind === 'edit') { setTrimStart('0'); setTrimEnd(String(Math.floor(video.duration || 0))) }
   }
-  const close = () => { if (busy) return; setDialog(null); setMsg('') }
+  const close = () => { if (busy) return; setDialog(null); setMsg(''); if (startOpen) onDismiss?.() }
 
   const share = async () => {
     setOpen(false)
     const m = await shareMediaFile({ uri: video.uri, url: video.url, name: video.fileName || video.name, mime: mimeOfName(video.fileName || video.name, 'video') })
     if (m) onToast?.(m)
+    if (startOpen) onDismiss?.()
   }
 
   const lock = async () => {
@@ -133,14 +135,20 @@ export function VideoActionsMenu({ video, onToast }: { video: VideoItem; onToast
 
   return (
     <span className="row-menu-wrap" onClick={e => e.stopPropagation()}>
-      <button type="button" className="btn-icon" onClick={e => { e.stopPropagation(); setOpen(v => !v) }} aria-label={'More actions for ' + video.name} aria-haspopup="menu" aria-expanded={open} title="More actions">
-        <MoreVertical size={16} />
-      </button>
+      {!hideTrigger && (
+        <button type="button" className="btn-icon" onClick={e => { e.stopPropagation(); setOpen(v => !v) }} aria-label={'More actions for ' + video.name} aria-haspopup="menu" aria-expanded={open} title="More actions">
+          <MoreVertical size={16} />
+        </button>
+      )}
+      {open && startOpen && (
+        <div className="fa-modal-backdrop" style={{ zIndex: 125 }} onClick={e => { e.stopPropagation(); setOpen(false); onDismiss?.() }} />
+      )}
       {open && (
-        <div className="action-menu" role="menu" onClick={e => e.stopPropagation()}>
+        <div className="action-menu" role="menu" onClick={e => e.stopPropagation()} style={startOpen ? { position: 'fixed', left: '50%', top: '50%', right: 'auto', bottom: 'auto', transform: 'translate(-50%, -50%)', zIndex: 130, minWidth: 240, maxHeight: '82vh', overflowY: 'auto' } : undefined}>
           <button type="button" role="menuitem" onClick={() => openDialog('lock')}><FolderLock size={15} /> Lock in Private Folder</button>
           <button type="button" role="menuitem" onClick={() => openDialog('convert')}><Music2 size={15} /> Convert to MP3</button>
           <button type="button" role="menuitem" onClick={() => openDialog('playlist')}><ListPlus size={15} /> Add to Playlist</button>
+          <button type="button" role="menuitem" onClick={() => { setOpen(false); toggleFav(video.id); onToast?.(video.favorite ? 'Removed from favourites' : 'Added to favourites'); if (startOpen) onDismiss?.() }}><Heart size={15} fill={video.favorite ? 'currentColor' : 'none'} /> {video.favorite ? 'Remove from Favourites' : 'Add to Favourites'}</button>
           <button type="button" role="menuitem" onClick={() => void share()}><Share2 size={15} /> Share</button>
           <button type="button" role="menuitem" onClick={() => openDialog('rename')}><Pencil size={15} /> Rename</button>
           <button type="button" role="menuitem" onClick={() => openDialog('edit')}><Scissors size={15} /> Edit</button>

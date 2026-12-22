@@ -8,9 +8,11 @@ import {
   buildSeries, episodeLabel, nextEpisode, seriesInfoOf, videoCategoryOf,
 } from '../utils/videoOrg'
 import { VideoActionsMenu } from '../components/FileActions'
+import VideoThumb from '../components/VideoThumb'
+import SeriesActionsMenu from '../components/SeriesActionsMenu'
 import type { VideoCategory, VideoItem } from '../types'
 import {
-  Play, Heart, Trash2, Upload, Search, Video as VideoIcon, FolderOpen, ArrowLeft,
+  Play, Heart, Trash2, Upload, Search, FolderOpen, ArrowLeft,
   CheckCircle2, Circle, Clock, ListVideo, Tv, Layers, Film, Clapperboard, ShieldCheck,
 } from 'lucide-react'
 
@@ -74,7 +76,27 @@ export default function Videos() {
   const [toAdd, setToAdd] = useState('')
   const [visibleLimit, setVisibleLimit] = useState(60)
   const [toast, setToast] = useState('')
+  const [seriesMenu, setSeriesMenu] = useState<string | null>(null)
+  const [epMenu, setEpMenu] = useState<VideoItem | null>(null)
+  const holdTimer = useRef<number | null>(null)
+  const holdFired = useRef(false)
   useEffect(() => { setVisibleLimit(60) }, [view, drill, q, formatF, statusF, sort])
+
+  // Press and hold a series or an episode to open its action menu (share, playlist, delete...).
+  const startHold = (fn: () => void) => {
+    if (holdTimer.current !== null) window.clearTimeout(holdTimer.current)
+    holdFired.current = false
+    holdTimer.current = window.setTimeout(() => {
+      holdTimer.current = null
+      holdFired.current = true
+      try { if (navigator.vibrate) navigator.vibrate(12) } catch { /* ignore */ }
+      fn()
+    }, 500)
+  }
+  const cancelHold = () => {
+    if (holdTimer.current !== null) { window.clearTimeout(holdTimer.current); holdTimer.current = null }
+  }
+  useEffect(() => () => { if (holdTimer.current !== null) window.clearTimeout(holdTimer.current) }, [])
 
   // Keep the view in the URL so Home shortcuts and back navigation open the right category.
   const setView = (next: View) => {
@@ -279,14 +301,21 @@ export default function Videos() {
               <p>{emptyText.series}</p>
             </div>
           ) : (
+            <>
+            <div style={{ fontSize: 11.5, color: 'var(--fg-muted)', marginBottom: 10 }}>Press and hold a series for actions: Share, Add to Playlist, Add to Favourites, Rename, Properties and Delete.</div>
             <div className="grid">
               {series.map(g => {
                 const total = g.videos.length
                 const pct = total ? Math.round((g.watchedCount / total) * 100) : 0
                 return (
-                  <div key={g.name} className="card media-card" onClick={() => setDrill(g.name)}>
+                  <div key={g.name} className="card media-card"
+                    onClick={() => { if (holdFired.current) { holdFired.current = false; cancelHold(); return } setDrill(g.name) }}
+                    onPointerDown={(e) => { if (e.pointerType === 'mouse' && e.button !== 0) return; startHold(() => setSeriesMenu(g.name)) }}
+                    onPointerUp={cancelHold} onPointerLeave={cancelHold} onPointerCancel={cancelHold} onPointerMove={cancelHold}
+                    onContextMenu={(e) => { e.preventDefault(); cancelHold(); setSeriesMenu(g.name) }}
+                    title="Tap to open. Press and hold for actions.">
                     <div className="media-thumb" style={{ aspectRatio: '16/9', position: 'relative' }}>
-                      {g.videos.find(v => v.thumbnail)?.thumbnail ? <img src={g.videos.find(v => v.thumbnail)!.thumbnail!} alt="" loading="lazy" /> : <Tv size={30} color="var(--accent)" />}
+                      <VideoThumb video={g.videos.find(v => v.thumbnail) || g.videos[0]} size={30} />
                       <span style={{ position: 'absolute', right: 6, top: 6, background: 'rgba(0,0,0,.72)', color: '#fff', fontSize: 11, padding: '2px 7px', borderRadius: 999 }}>{g.seasons.length} season{g.seasons.length === 1 ? '' : 's'}</span>
                       <div className="play-overlay"><Play size={28} color="white" /></div>
                       <span className="vp-card-progress"><span style={{ width: pct + '%' }} /></span>
@@ -300,6 +329,7 @@ export default function Videos() {
                 )
               })}
             </div>
+            </>
           )
         ) : (
           folders.length === 0 ? (
@@ -346,7 +376,7 @@ export default function Videos() {
                   {filtered.map(v => (
                     <div key={v.id} className="card media-card">
                       <div className="media-thumb vp-card-thumb" style={{ aspectRatio: '16/9' }} onClick={() => openVideo(v, filtered)}>
-                        {v.thumbnail ? <img src={v.thumbnail} alt={v.name} loading="lazy" /> : <div className="thumb-fallback"><VideoIcon size={26} color="var(--accent)" /></div>}
+                        <VideoThumb video={v} size={26} />
                         <div className="play-overlay"><Play size={28} color="white" /></div>
                         <span className="vp-card-progress"><span style={{ width: (v.watched ? 100 : v.duration > 0 ? Math.min(100, (v.position / v.duration) * 100) : 0) + '%' }} /></span>
                       </div>
@@ -366,6 +396,7 @@ export default function Videos() {
         })()
       ) : view === 'series' && drill && activeSeries ? (
         <div>
+          <div style={{ fontSize: 11.5, color: 'var(--fg-muted)', marginBottom: 10 }}>Press and hold an episode for actions: Share, Add to Playlist, Add to Favourites, Convert to MP3, Rename, Properties and Delete.</div>
           {activeSeries.seasons.map(s => (
             <div key={s.season} style={{ marginBottom: 18 }}>
               <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
@@ -376,9 +407,14 @@ export default function Videos() {
                 const next = nextEpisode(videos, v)
                 const info = seriesInfoOf(v)
                 return (
-                  <div key={v.id} className="list-row" onClick={() => openVideo(v, s.videos)} style={{ cursor: 'pointer', borderColor: v.watched ? 'transparent' : undefined }}>
+                  <div key={v.id} className="list-row"
+                    onClick={() => { if (holdFired.current) { holdFired.current = false; cancelHold(); return } openVideo(v, s.videos) }}
+                    onPointerDown={(e) => { if ((e.target as HTMLElement).closest?.('button')) return; if (e.pointerType === 'mouse' && e.button !== 0) return; startHold(() => setEpMenu(v)) }}
+                    onPointerUp={cancelHold} onPointerLeave={cancelHold} onPointerCancel={cancelHold} onPointerMove={cancelHold}
+                    onContextMenu={(e) => { e.preventDefault(); cancelHold(); setEpMenu(v) }}
+                    style={{ cursor: 'pointer', borderColor: v.watched ? 'transparent' : undefined, touchAction: 'pan-y' }} title="Tap to play. Press and hold for actions.">
                     <div className="thumb" style={{ width: 88, height: 50, position: 'relative', flexShrink: 0 }}>
-                      {v.thumbnail ? <img src={v.thumbnail} alt="" loading="lazy" /> : <VideoIcon size={18} color="var(--fg-muted)" />}
+                      <VideoThumb video={v} size={18} />
                       <span style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', background: 'rgba(0,0,0,.28)', color: '#fff' }}><Play size={16} /></span>
                       {v.position > 2 && !v.watched && v.duration > 0 && (
                         <span className="vp-card-progress"><span style={{ width: Math.min(100, (v.position / v.duration) * 100) + '%' }} /></span>
@@ -431,7 +467,7 @@ export default function Videos() {
             return (
               <div key={v.id} className="card media-card" onClick={() => openVideo(v, filtered)} style={{ cursor: 'pointer' }}>
                 <div className="media-thumb vp-card-thumb" style={{ aspectRatio: '16/9', position: 'relative' }}>
-                  {v.thumbnail ? <img src={v.thumbnail} alt={v.name} loading="lazy" /> : <div className="thumb-fallback"><VideoIcon size={26} color="var(--accent)" /><span>{(v.format || 'VIDEO').toUpperCase()}</span></div>}
+                  <VideoThumb video={v} showFormat size={26} />
                   <div className="play-overlay"><Play size={28} color="white" /></div>
                   {v.duration > 0 && (
                     <span style={{ position: 'absolute', right: 6, bottom: 8, background: 'rgba(0,0,0,.78)', color: '#fff', fontSize: 11, padding: '1px 6px', borderRadius: 6 }}>{formatTime(v.duration)}</span>
@@ -500,6 +536,14 @@ export default function Videos() {
         <div className="show-more-row">
           <button type="button" className="btn btn-ghost" onClick={() => setVisibleLimit(n => n + 60)}>Show more videos ({filtered.length - visibleLimit} left)</button>
         </div>
+      )}
+
+      {seriesMenu && (() => {
+        const g = series.find(x => x.name === seriesMenu)
+        return g ? <SeriesActionsMenu series={g} onDismiss={() => setSeriesMenu(null)} onToast={m => setToast(m)} /> : null
+      })()}
+      {epMenu && (
+        <VideoActionsMenu key={epMenu.id} video={epMenu} startOpen hideTrigger onDismiss={() => setEpMenu(null)} onToast={m => setToast(m)} />
       )}
     </div>
   )

@@ -55,12 +55,15 @@ import FloatingVideo from './components/FloatingVideo'
 import Favourites from './pages/Favourites'
 import FolderPage from './pages/FolderPage'
 import { ensureDefaultProfile } from './utils/userProfiles'
-import { hasNative, nativeSetImmersive, nativeSetOrientation } from './utils/native'
+import { hasNative, nativeSetImmersive, nativeSetOrientation, nativeSetVideoEdgeToEdge } from './utils/native'
+import SplashScreen from './components/SplashScreen'
+import { hydrateCachedThumbnails } from './utils/nativeMedia'
 
 export default function App() {
   const settings = useStore(s => s.settings)
   const [fullPlayerTab, setFullPlayerTab] = useState<PlayerTab | null>(null)
   const [unlocked, setUnlocked] = useState(false)
+  const [showSplash, setShowSplash] = useState(true)
   const location = useLocation()
   const lockActive = !!settings.appLock && /^\d{4,6}$/.test(settings.appLockPin || '') && !unlocked
 
@@ -89,8 +92,30 @@ export default function App() {
   useEffect(() => {
     if (/^\/video\//.test(location.pathname)) return
     if (hasNative('setImmersive')) { try { nativeSetImmersive(false) } catch { /* ignore */ } }
+    if (hasNative('setVideoEdgeToEdge')) { try { nativeSetVideoEdgeToEdge(false) } catch { /* ignore */ } }
     if (hasNative('setOrientation')) { try { nativeSetOrientation('default') } catch { /* ignore */ } }
   }, [location.pathname])
+
+  // Show cached movie thumbnails immediately at start, in small background chunks.
+  useEffect(() => {
+    const t = window.setTimeout(() => { void hydrateCachedThumbnails().catch(() => { /* ignore */ }) }, 300)
+    return () => window.clearTimeout(t)
+  }, [])
+
+  // Real system bar insets from the Android shell (CSS pixels), used when the video player draws
+  // edge-to-edge behind the transparent status bar. They only affect the player controls.
+  useEffect(() => {
+    const w = window as any
+    const apply = (top: number, bottom: number, left: number, right: number) => {
+      const root = document.documentElement
+      root.style.setProperty('--vp-inset-top', Math.max(0, Number(top) || 0) + 'px')
+      root.style.setProperty('--vp-inset-bottom', Math.max(0, Number(bottom) || 0) + 'px')
+      root.style.setProperty('--vp-inset-left', Math.max(0, Number(left) || 0) + 'px')
+      root.style.setProperty('--vp-inset-right', Math.max(0, Number(right) || 0) + 'px')
+    }
+    w.__playoraInsets = apply
+    return () => { if (w.__playoraInsets === apply) delete w.__playoraInsets }
+  }, [])
 
   useEffect(() => {
     // make sure a user profile exists for the multi-profile feature (does not change data)
@@ -160,9 +185,13 @@ export default function App() {
     </>
   )
 
-  if (lockActive) return <AppLock pin={settings.appLockPin} onUnlock={() => setUnlocked(true)} />
+  const splash = showSplash ? <SplashScreen onDone={() => setShowSplash(false)} /> : null
+
+  if (lockActive) return <>{splash}<AppLock pin={settings.appLockPin} onUnlock={() => setUnlocked(true)} /></>
 
   return (
+    <>
+    {splash}
     <div className="app-shell">
       <Routes>
         <Route path="/video/:id" element={<VideoPlayerPage />} />
@@ -197,6 +226,7 @@ export default function App() {
         } />
       </Routes>
     </div>
+    </>
   )
 }
 

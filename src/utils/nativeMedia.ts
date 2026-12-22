@@ -4,8 +4,8 @@
 import { useStore } from '../store'
 import { uid } from './format'
 import {
-  hasNative, nativeGetDiagnostics, nativeMediaThumbnail, nativeOpenSettings,
-  nativeRequestPermission, nativeScanMedia, nativeStreamUrl,
+  hasNative, nativeGetCachedThumbnail, nativeGetDiagnostics, nativeInvalidateMediaThumbnail,
+  nativeMediaThumbnail, nativeOpenSettings, nativeRequestPermission, nativeScanMedia, nativeStreamUrl,
   type NativeMediaItem, type NativeScanDiagnostics,
 } from './native'
 import { probeAudio, probeVideo } from './device'
@@ -325,6 +325,7 @@ async function doImport(kind: 'audio' | 'video' | 'all', userInitiated: boolean)
         // A changed file gets fresh metadata and a new thumbnail (built once, in the background).
         const changed = !!(item.lastModified && existing.lastModified && item.lastModified !== existing.lastModified)
         if (changed) {
+          if (item.uri) nativeInvalidateMediaThumbnail(item.uri)
           if (typeof item.duration === 'number' && item.duration > 0) patch.duration = item.duration
           if (item.width) { patch.width = item.width; patch.height = item.height || existing.height }
           if (item.size) patch.size = item.size
@@ -466,7 +467,10 @@ async function enrichNativeVideos(
     if (cur) {
       const patch: Partial<VideoItem> = { thumbTriedAt: Date.now() }
       if (!cur.thumbnail) {
-        if (uri) {
+        // A cached thumbnail is reused at once. A missing one is built once and then cached.
+        const cachedThumb = uri ? nativeGetCachedThumbnail(uri) : null
+        if (cachedThumb) { patch.thumbnail = cachedThumb; thumbs++ }
+        else if (uri) {
           try {
             const th = await nativeMediaThumbnail(uri)
             if (th && th.startsWith('data:image')) { patch.thumbnail = th; thumbs++ }
@@ -495,6 +499,121 @@ async function enrichNativeVideos(
 
   setScan({ phase: 'done', progress: { done, total: targets.length } })
   onDone()
+}
+
+// ---------------------------------------------------------------------------
+// On-demand thumbnails: visible cards first, at most two builds at a time.
+// Cached thumbnails show at once; the same video is never generated twice at the same time.
+// ---------------------------------------------------------------------------
+
+const thumbJobs = new Map<string, Promise<void>>()
+const thumbQueue: { id: string; resolve: () => void }[] = []
+let thumbRunning = 0
+const MAX_THUMB_JOBS = 2
+
+function pumpThumbQueue() {
+  while (thumbRunning < MAX_THUMB_JOBS && thumbQueue.length) {
+    const job = thumbQueue.shift()!
+    thumbRunning++
+    void runThumbJob(job.id).catch(() => { /* ignore */ }).finally(() => {
+      thumbRunning--
+      thumbJobs.delete(job.id)
+      job.resolve()
+      pumpThumbQueue()
+    })
+  }
+}
+
+async function runThumbJob(videoId: string): Promise<void> {
+  const v = useStore.getState().videos.find(x => x.id === videoId)
+  if (!v || v.thumbnail) return
+  const patch: Partial<VideoItem> = { thumbTriedAt: Date.now() }
+  let got: string | null = null
+  if (v.uri) got = nativeGetCachedThumbnail(v.uri)
+  if (!got && v.uri && hasNative('startMediaThumbnail')) {
+    try { got = await nativeMediaThumbnail(v.uri) } catch { got = null }
+  }
+  if (!got && v.url) {
+    try {
+      const info = await probeVideo(v.url)
+      if (info.thumb) got = info.thumb
+      if (!v.duration && info.duration > 0) patch.duration = info.duration
+      if (!v.width && info.width > 0) { patch.width = info.width; patch.height = info.height }
+    } catch { /* ignore */ }
+  }
+  if (got) patch.thumbnail = got
+  const cur = useStore.getState().videos.find(x => x.id === videoId)
+  if (!cur) return
+  if (cur.thumbnail) {
+    // A thumbnail arrived from another source. Keep it and only add missing facts.
+    if (patch.duration || patch.width) {
+      const extra: Partial<VideoItem> = {}
+      if (patch.duration) extra.duration = patch.duration
+      if (patch.width) { extra.width = patch.width; extra.height = patch.height }
+      useStore.getState().updateVideo(videoId, extra)
+    }
+    return
+  }
+  useStore.getState().updateVideo(videoId, patch)
+}
+
+/**
+ * Make sure a video has a thumbnail. Cached thumbnails are applied at once. Missing ones are
+ * queued in the background (visible cards can jump the queue). Returns when the job finishes.
+ */
+export function ensureVideoThumbnail(videoId: string, highPriority = false): Promise<void> {
+  const st = useStore.getState()
+  const v = st.videos.find(x => x.id === videoId)
+  if (!v || v.thumbnail) return Promise.resolve()
+  const existing = thumbJobs.get(videoId)
+  if (existing) return existing
+  if (v.uri) {
+    const cached = nativeGetCachedThumbnail(v.uri)
+    if (cached) {
+      useStore.getState().updateVideo(videoId, { thumbnail: cached })
+      return Promise.resolve()
+    }
+  }
+  // A failed attempt is retried after a day, not every time the page opens.
+  if (v.thumbTriedAt && Date.now() - v.thumbTriedAt < ENRICH_RETRY_MS) return Promise.resolve()
+  if (!v.uri && !v.url) return Promise.resolve()
+  const p = new Promise<void>((resolve) => {
+    if (highPriority) thumbQueue.unshift({ id: videoId, resolve })
+    else thumbQueue.push({ id: videoId, resolve })
+  })
+  thumbJobs.set(videoId, p)
+  pumpThumbQueue()
+  return p
+}
+
+/**
+ * Show cached thumbnails at app start, in small chunks so the library never blocks.
+ * Runs synchronously against the native disk cache; no thumbnails are rebuilt here.
+ */
+export async function hydrateCachedThumbnails(): Promise<number> {
+  if (!hasNative('getCachedThumbnail')) return 0
+  const initial = useStore.getState().videos.filter(v => !v.thumbnail && v.source === 'device' && v.uri)
+  if (!initial.length) return 0
+  const ids = initial.map(v => v.id)
+  const CHUNK = 30
+  let applied = 0
+  for (let start = 0; start < ids.length; start += CHUNK) {
+    const found = new Map<string, string>()
+    for (const id of ids.slice(start, start + CHUNK)) {
+      const v = useStore.getState().videos.find(x => x.id === id)
+      if (!v || v.thumbnail || !v.uri) continue
+      const data = nativeGetCachedThumbnail(v.uri)
+      if (data) found.set(id, data)
+    }
+    if (found.size) {
+      applied += found.size
+      useStore.setState((s) => ({
+        videos: s.videos.map(v => (found.has(v.id) && !v.thumbnail ? { ...v, thumbnail: found.get(v.id)! } : v)),
+      }))
+    }
+    await new Promise((r) => window.setTimeout(r, 0))
+  }
+  return applied
 }
 
 // Loopback stream URLs include the local media server port. The port changes when Android

@@ -16,12 +16,16 @@ import android.content.pm.PackageManager;
 import android.content.res.AssetFileDescriptor;
 import android.content.res.Configuration;
 import android.database.ContentObserver;
+import android.graphics.Color;
 import android.graphics.drawable.Icon;
 import android.media.AudioManager;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
+import android.media.MediaMetadataRetriever;
 import android.media.MediaMuxer;
 import android.media.MediaFormat;
+import android.util.LruCache;
+import java.security.MessageDigest;
 import android.util.Rational;
 import java.io.BufferedReader;
 import java.io.File;
@@ -129,6 +133,11 @@ public class MainActivity extends AppCompatActivity {
     public static final String ACTION_PIP = "com.playora.app.PIP_ACTION";
     private boolean pipEnabled = false;
     private boolean immersiveMode = false;
+    private boolean edgeToEdgeVideo = false;
+
+    // Thumbnail cache: small data URLs in memory and on disk. A cached thumbnail shows at once
+    // and is never rebuilt while it stays valid.
+    private final LruCache<String, String> thumbMem = new LruCache<>(96);
     private int pipWidth = 16;
     private int pipHeight = 9;
     private boolean pipPlaying = false;
@@ -1700,6 +1709,37 @@ public class MainActivity extends AppCompatActivity {
             applyImmersive(enabled);
         }
 
+        /**
+         * Video playback with edge-to-edge rendering: the status bar and navigation bar stay
+         * visible with a fully transparent background, and the WebView draws the movie behind
+         * them. No layout space is reserved for the bars. false restores the normal app window.
+         */
+        @JavascriptInterface
+        public void setVideoEdgeToEdge(final boolean enabled) {
+            applyVideoEdgeToEdge(enabled);
+        }
+
+        /** Cached thumbnail data URL only (no generation). Returns null when nothing is cached. */
+        @JavascriptInterface
+        public String getCachedThumbnail(final String uriStr) {
+            try {
+                return thumbnailCachedOnly(uriStr);
+            } catch (Throwable t) {
+                return null;
+            }
+        }
+
+        /** Remove one cached thumbnail (for example when the video file changed). */
+        @JavascriptInterface
+        public void invalidateMediaThumbnail(final String uriStr) {
+            try {
+                if (uriStr == null || uriStr.isEmpty()) return;
+                thumbMem.remove(uriStr);
+                File f = new File(thumbDiskDir(), thumbKey(uriStr));
+                if (f.exists()) f.delete();
+            } catch (Throwable t) { /* ignore */ }
+        }
+
         @JavascriptInterface
         public void requestNotificationPermission() {
             try {
@@ -2472,14 +2512,94 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private File thumbDiskDir() {
+        File dir = new File(getCacheDir(), "thumbs");
+        if (!dir.exists()) { try { dir.mkdirs(); } catch (Throwable t) { } }
+        return dir;
+    }
+
+    private static String thumbKey(String uri) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-1");
+            byte[] d = md.digest(uri.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : d) sb.append(String.format("%02x", b));
+            return sb.toString() + ".txt";
+        } catch (Throwable t) {
+            return Math.abs(uri.hashCode()) + ".txt";
+        }
+    }
+
+    /** Cached thumbnail only: memory first, then the disk cache. Never builds a new bitmap. */
+    private String thumbnailCachedOnly(String uriStr) {
+        if (uriStr == null || uriStr.isEmpty()) return null;
+        String mem = thumbMem.get(uriStr);
+        if (mem != null && mem.startsWith("data:image")) return mem;
+        try {
+            File f = new File(thumbDiskDir(), thumbKey(uriStr));
+            if (!f.exists() || f.length() <= 0 || f.length() > 600000) return null;
+            byte[] buf = new byte[(int) f.length()];
+            FileInputStream in = new FileInputStream(f);
+            int off = 0;
+            try {
+                while (off < buf.length) {
+                    int n = in.read(buf, off, buf.length - off);
+                    if (n <= 0) break;
+                    off += n;
+                }
+            } finally { try { in.close(); } catch (Throwable t) { } }
+            String data = new String(buf, 0, off, StandardCharsets.UTF_8);
+            if (data.startsWith("data:image")) {
+                thumbMem.put(uriStr, data);
+                return data;
+            }
+        } catch (Throwable t) { /* ignore cache errors */ }
+        return null;
+    }
+
+    private void putThumbCache(String uriStr, String data) {
+        if (uriStr == null || data == null || !data.startsWith("data:image")) return;
+        thumbMem.put(uriStr, data);
+        try {
+            File f = new File(thumbDiskDir(), thumbKey(uriStr));
+            File tmp = new File(thumbDiskDir(), thumbKey(uriStr) + ".tmp");
+            FileOutputStream fos = new FileOutputStream(tmp);
+            try { fos.write(data.getBytes(StandardCharsets.UTF_8)); fos.flush(); } finally { try { fos.close(); } catch (Throwable t) { } }
+            if (!tmp.renameTo(f)) { try { f.delete(); tmp.renameTo(f); } catch (Throwable t) { } }
+        } catch (Throwable t) { /* disk cache is best effort */ }
+    }
+
+    /** True when a thumbnail is nearly all black, so it is not shown as a black card. */
+    private static boolean isMostlyBlack(Bitmap bmp) {
+        try {
+            if (bmp == null) return true;
+            int w = bmp.getWidth(), h = bmp.getHeight();
+            if (w <= 0 || h <= 0) return true;
+            int dark = 0, total = 0;
+            int stepX = Math.max(1, w / 16), stepY = Math.max(1, h / 10);
+            for (int y = stepY / 2; y < h; y += stepY) {
+                for (int x = stepX / 2; x < w; x += stepX) {
+                    int p = bmp.getPixel(x, y);
+                    int lum = (Color.red(p) * 299 + Color.green(p) * 587 + Color.blue(p) * 114) / 1000;
+                    if (lum < 16) dark++;
+                    total++;
+                }
+            }
+            return total > 0 && dark >= total * 0.98;
+        } catch (Throwable t) { return false; }
+    }
+
     private String thumbnailDataUrl(String uriStr) {
         if (uriStr == null || uriStr.isEmpty()) return null;
+        // 1. Cached thumbnail: instant, no rebuilding.
+        String cached = thumbnailCachedOnly(uriStr);
+        if (cached != null) return cached;
         Bitmap bmp = null;
         try {
             Uri uri = Uri.parse(uriStr);
             if (Build.VERSION.SDK_INT >= 29) {
                 try {
-                    bmp = getContentResolver().loadThumbnail(uri, new Size(240, 135), null);
+                    bmp = getContentResolver().loadThumbnail(uri, new Size(320, 180), null);
                 } catch (Exception e) { bmp = null; }
             }
             if (bmp == null) {
@@ -2492,11 +2612,39 @@ public class MainActivity extends AppCompatActivity {
                     }
                 } catch (Exception e) { bmp = null; }
             }
+            // A black frame is not useful: try a frame from the file itself.
+            if (bmp == null || isMostlyBlack(bmp)) {
+                if (bmp != null) { try { bmp.recycle(); } catch (Throwable t) { } bmp = null; }
+                MediaMetadataRetriever mmr = null;
+                try {
+                    mmr = new MediaMetadataRetriever();
+                    mmr.setDataSource(this, uri);
+                    String durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+                    long durUs = 0;
+                    try { durUs = (durMs == null ? 0 : Long.parseLong(durMs)) * 1000L; } catch (Throwable t) { durUs = 0; }
+                    Bitmap frame = null;
+                    if (durUs > 4_000_000L) frame = mmr.getFrameAtTime(Math.min(durUs / 10, 20_000_000L), MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                    if (frame == null) frame = mmr.getFrameAtTime(-1, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                    if (frame != null) {
+                        int fw = frame.getWidth(), fh = frame.getHeight();
+                        if (fw > 320 || fh > 320) {
+                            float s = 320f / Math.max(fw, fh);
+                            Bitmap scaled = Bitmap.createScaledBitmap(frame, Math.max(1, Math.round(fw * s)), Math.max(1, Math.round(fh * s)), true);
+                            if (scaled != frame) { try { frame.recycle(); } catch (Throwable t) { } }
+                            frame = scaled;
+                        }
+                        if (!isMostlyBlack(frame)) bmp = frame; else { try { frame.recycle(); } catch (Throwable t) { } }
+                    }
+                } catch (Throwable t) { /* ignore */ }
+                finally { try { if (mmr != null) mmr.release(); } catch (Throwable t) { } }
+            }
             if (bmp == null) return null;
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            bmp.compress(Bitmap.CompressFormat.JPEG, 62, bos);
+            bmp.compress(Bitmap.CompressFormat.JPEG, 68, bos);
             try { bmp.recycle(); } catch (Exception e) { }
-            return "data:image/jpeg;base64," + Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP);
+            String data = "data:image/jpeg;base64," + Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP);
+            putThumbCache(uriStr, data);
+            return data;
         } catch (Throwable t) {
             Log.w(TAG, "thumbnail build failed: " + t.getMessage());
             return null;
@@ -2524,6 +2672,7 @@ public class MainActivity extends AppCompatActivity {
         runOnUiThread(() -> {
             try {
                 immersiveMode = on;
+                if (on) edgeToEdgeVideo = false;
                 Window window = getWindow();
                 WindowCompat.setDecorFitsSystemWindows(window, !on);
                 WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, window.getDecorView());
@@ -2554,15 +2703,129 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    /**
+     * Transparent, always-visible system bars for video playback (edge-to-edge).
+     * decorFitsSystemWindows(false) lets the WebView fill the whole screen, including the area
+     * behind the status bar and navigation bar. The bars keep their icons (clock, battery,
+     * network, notifications) but draw no background, so the movie plays underneath them.
+     */
+    private void applyVideoEdgeToEdge(final boolean on) {
+        runOnUiThread(() -> {
+            try {
+                edgeToEdgeVideo = on;
+                Window window = getWindow();
+                View decor = window.getDecorView();
+                if (on) immersiveMode = false;
+                WindowCompat.setDecorFitsSystemWindows(window, !on);
+                WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, decor);
+                if (on) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
+                    window.setStatusBarColor(Color.TRANSPARENT);
+                    window.setNavigationBarColor(Color.TRANSPARENT);
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        window.setStatusBarContrastEnforced(false);
+                        window.setNavigationBarContrastEnforced(false);
+                    }
+                    if (Build.VERSION.SDK_INT >= 28) {
+                        WindowManager.LayoutParams lp = window.getAttributes();
+                        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                        window.setAttributes(lp);
+                    }
+                    if (Build.VERSION.SDK_INT < 30) {
+                        decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+                    }
+                    if (controller != null) {
+                        controller.setAppearanceLightStatusBars(false);
+                        controller.setAppearanceLightNavigationBars(false);
+                        controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_DEFAULT);
+                        controller.show(WindowInsetsCompat.Type.systemBars());
+                    }
+                } else {
+                    if (controller != null) {
+                        controller.setAppearanceLightStatusBars(false);
+                        controller.show(WindowInsetsCompat.Type.systemBars());
+                    }
+                    window.setStatusBarColor(Color.parseColor("#070B09"));
+                    window.setNavigationBarColor(Color.parseColor("#070B09"));
+                    if (Build.VERSION.SDK_INT >= 28) {
+                        WindowManager.LayoutParams lp = window.getAttributes();
+                        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+                        window.setAttributes(lp);
+                    }
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        window.setStatusBarContrastEnforced(false);
+                        window.setNavigationBarContrastEnforced(false);
+                    }
+                    if (Build.VERSION.SDK_INT < 30) decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+                    // Tell the web UI that the bars no longer overlay the page.
+                    evalJs("window.__playoraInsets && window.__playoraInsets(0,0,0,0)");
+                }
+                if (on) {
+                    decor.postDelayed(this::emitInsetsToWeb, 80);
+                    decor.postDelayed(this::emitInsetsToWeb, 350);
+                }
+                Log.i(TAG, "videoEdgeToEdge=" + on);
+            } catch (Throwable t) {
+                Log.w(TAG, "applyVideoEdgeToEdge failed", t);
+            }
+        });
+    }
+
+    /** Sends the current system bar and cutout insets (in CSS pixels) to the web player. */
+    private void emitInsetsToWeb() {
+        try {
+            if (!edgeToEdgeVideo) return;
+            View decor = getWindow().getDecorView();
+            android.view.WindowInsets insets = decor.getRootWindowInsets();
+            int top = 0, bottom = 0, left = 0, right = 0;
+            if (insets != null) {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    android.graphics.Insets i = insets.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+                    top = i.top; bottom = i.bottom; left = i.left; right = i.right;
+                } else {
+                    top = insets.getSystemWindowInsetTop();
+                    bottom = insets.getSystemWindowInsetBottom();
+                    left = insets.getSystemWindowInsetLeft();
+                    right = insets.getSystemWindowInsetRight();
+                }
+            }
+            float d = getResources().getDisplayMetrics().density;
+            if (d <= 0) d = 1f;
+            String js = "window.__playoraInsets && window.__playoraInsets("
+                    + (top / d) + "," + (bottom / d) + "," + (left / d) + "," + (right / d) + ")";
+            evalJs(js);
+        } catch (Throwable t) {
+            Log.w(TAG, "emitInsets failed", t);
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (edgeToEdgeVideo) {
+            View decor = getWindow().getDecorView();
+            decor.postDelayed(this::emitInsetsToWeb, 120);
+        }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
-        if (immersiveMode) applyImmersive(true);
+        if (edgeToEdgeVideo) applyVideoEdgeToEdge(true);
+        else if (immersiveMode) applyImmersive(true);
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        // Android may show the bars again after a dialog or a return from the background.
+        if (hasFocus && edgeToEdgeVideo) {
+            applyVideoEdgeToEdge(true);
+        }
         // Android shows the bars again after a dialog or a return from the background. Hide them again.
         if (hasFocus && immersiveMode) {
             final Window window = getWindow();

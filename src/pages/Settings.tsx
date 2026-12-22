@@ -141,6 +141,35 @@ export default function Settings() {
       </div>
 
       <div className="card" style={{ marginBottom: 16 }}>
+        <h3 style={{ marginBottom: 8 }}>Volume &amp; audio output</h3>
+        <Row label="Music volume">
+          <div className="row" style={{ gap: 8 }}>
+            <input className="range" type="range" min={0} max={1} step={0.01} value={settings.volume} aria-label="Music volume" onChange={e => setSettings({ volume: +e.target.value })} style={{ width: 150 }} />
+            <span style={{ fontSize: 12, width: 40, textAlign: 'right' }}>{Math.round(settings.volume * 100)}%</span>
+          </div>
+        </Row>
+        <Row label="Volume boost (100% to 200%)">
+          <div className="row" style={{ gap: 8 }}>
+            <input className="range" type="range" min={0} max={1} step={0.05} value={Math.max(0, Math.min(1, settings.volumeBoost || 0))} aria-label="Volume boost" onChange={e => setSettings({ volumeBoost: +e.target.value })} style={{ width: 150 }} />
+            <span style={{ fontSize: 12, width: 46, textAlign: 'right' }} className="row" >
+              {(settings.volumeBoost || 0) > 0 && <span className="boost-badge">Boost</span>}
+              {Math.round(100 + Math.max(0, Math.min(1, settings.volumeBoost || 0)) * 100)}%
+            </span>
+          </div>
+        </Row>
+        <div style={{ fontSize: 11.5, lineHeight: 1.55, color: (settings.volumeBoost || 0) > 0 ? '#fcd34d' : 'var(--fg-muted)', padding: '0 0 8px' }}>
+          {(settings.volumeBoost || 0) > 0
+            ? `Boost is active: ${Math.round(100 + settings.volumeBoost * 100)}% output. Extra gain is applied by the audio engine (Web Audio) in both music and video playback, with a limiter that reduces clipping. Loud sound can damage your hearing. Use with care.`
+            : 'Move the slider above 0% to raise the output from 100% up to 200%. The extra gain is real audio amplification (Web Audio gain with a limiter), not only a display. It works for music and video playback.'}
+        </div>
+        <div style={{ fontSize: 11, lineHeight: 1.5, color: 'var(--fg-muted)', padding: '0 0 4px' }}>
+          The phone's own volume buttons still control the system volume. {typeof window !== 'undefined' && typeof (window as any).AudioContext === 'undefined'
+            ? 'This device does not offer Web Audio, so amplification above 100% is not available here.'
+            : 'If the device audio engine cannot apply the extra gain, playback stays at normal volume instead of showing a fake boost.'}
+        </div>
+      </div>
+
+      <div className="card" style={{ marginBottom: 16 }}>
         <h3 style={{ marginBottom: 8 }}>Playback preferences</h3>
         <Row label="Resume where you stopped">
           <button className={'toggle' + (settings.resumePlayback ? ' on' : '')} onClick={() => setSettings({ resumePlayback: !settings.resumePlayback })} aria-label="Resume where you stopped" />
@@ -455,7 +484,7 @@ export default function Settings() {
         <Row label="App"><span>PLAYORA</span></Row>
         <Row label="Tagline"><span>Music. Videos. Your World.</span></Row>
         <Row label="Version">
-          <button type="button" className="btn btn-ghost" style={{ padding: '4px 10px', fontSize: 12 }} onClick={tapVersion} aria-label="Version 4.8.0">4.8.0</button>
+          <button type="button" className="btn btn-ghost" style={{ padding: '4px 10px', fontSize: 12 }} onClick={tapVersion} aria-label="Version 4.9.0">4.9.0</button>
         </Row>
         <Row label="Platform"><span>Android app (WebView) and web</span></Row>
       </div>

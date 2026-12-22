@@ -91,6 +91,12 @@ export interface PlayoraNativeBridge {
   setOrientation?: (mode: string) => void
   /** Android: hide the system bars (status + navigation) for full-screen video playback, or restore them. */
   setImmersive?: (enabled: boolean) => void
+  /** Android: keep the status bar visible with a transparent background and draw the video behind it. */
+  setVideoEdgeToEdge?: (enabled: boolean) => void
+  /** Android: cached thumbnail data URL for a content URI (null when nothing is cached yet). */
+  getCachedThumbnail?: (uri: string) => string | null
+  /** Android: remove the cached thumbnail for a changed video file. */
+  invalidateMediaThumbnail?: (uri: string) => void
   /** Android: notification permission for the background playback notification (Android 13+). */
   requestNotificationPermission?: () => void
   /** Android: start / update the foreground media playback service and notification. */
@@ -461,6 +467,23 @@ export const nativeSetVolume = (value: number) => call<void>('setVolume', value)
 export const nativeSetScreenBrightness = (value: number) => call<void>('setScreenBrightness', value)
 export const nativeSetOrientation = (mode: 'auto' | 'landscape' | 'portrait' | 'default') => call<void>('setOrientation', mode)
 export const nativeSetImmersive = (enabled: boolean) => call<void>('setImmersive', enabled)
+export const nativeSetVideoEdgeToEdge = (enabled: boolean) => call<void>('setVideoEdgeToEdge', enabled)
+
+/** Synchronous cached thumbnail lookup (no generation). Returns null in the browser or when not cached. */
+export function nativeGetCachedThumbnail(uri: string): string | null {
+  const n = getNative()
+  if (!n || typeof n.getCachedThumbnail !== 'function' || !uri) return null
+  try {
+    const raw = n.getCachedThumbnail(uri)
+    return typeof raw === 'string' && raw.startsWith('data:image') ? raw : null
+  } catch { return null }
+}
+
+export function nativeInvalidateMediaThumbnail(uri: string): void {
+  const n = getNative()
+  if (!n || typeof n.invalidateMediaThumbnail !== 'function' || !uri) return
+  try { n.invalidateMediaThumbnail(uri) } catch { /* ignore */ }
+}
 export const nativeRequestNotificationPermission = () => call<void>('requestNotificationPermission')
 export const nativeStartMediaSession = (title: string, playing: boolean, hasPrev: boolean, hasNext: boolean) =>
   call<void>('startMediaSession', title, playing, hasPrev, hasNext)

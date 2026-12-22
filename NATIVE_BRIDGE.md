@@ -55,6 +55,20 @@ interface PlayoraNativeBridge {
   // Android: real thumbnail for a content URI as a data:image/jpeg;base64 URL (or null).
   getMediaThumbnail?(uri: string): Promise<string | null> | string | null
 
+  // Android: cached thumbnail only (memory, then disk). Returns at once with a
+  // data URL or null. Never decodes a frame, so lists can paint cached pictures immediately.
+  getCachedThumbnail?(uri: string): string | null
+
+  // Android: drop the cached memory and disk thumbnail for a URI (file changed).
+  invalidateMediaThumbnail?(uri: string): void
+
+  // Android video player edge-to-edge mode. true keeps the status and navigation bars
+  // visible but transparent and draws the WebView behind them. The shell reports the
+  // real insets in CSS pixels with window.__playoraInsets(top, bottom, left, right).
+  // false restores the normal app bar. Works on API 30+ (decorFitsSystemWindows) and
+  // older versions (systemUiVisibility layout flags).
+  setVideoEdgeToEdge?(on: boolean): void
+
   // Android: open this app's system settings page (for blocked permissions).
   openAppSettings?(): void
 
@@ -102,6 +116,8 @@ interface NativeMediaItem {
 | Chromecast | `src/pages/VideoPlayerPage.tsx`, `src/pages/Network.tsx` | `cast` |
 | DLNA / UPnP / SMB / FTP | `src/pages/Network.tsx` | `scanNetwork`, `getMediaStreamUrl` |
 | iOS picker | `src/utils/native.ts` | `pickIosDocuments` (helper ready, UI hookup needs the iOS shell) |
+| Immediate video thumbnails | `src/utils/nativeMedia.ts`, `src/components/VideoThumb.tsx` | `getCachedThumbnail`, `startMediaThumbnail`, `invalidateMediaThumbnail` |
+| Transparent status bar over video | `src/App.tsx`, `src/pages/VideoPlayerPage.tsx` | `setVideoEdgeToEdge`, `window.__playoraInsets` |
 
 ## Permissions
 

@@ -6,6 +6,7 @@ import { Play, Music2, Video as VideoIcon, Search, Archive, Wifi, Moon, Sparkles
 import { videoCategoryOf } from '../utils/videoOrg'
 import { folderShortcuts } from '../utils/folders'
 import Cover from '../components/Cover'
+import VideoThumb from '../components/VideoThumb'
 
 const WIDGET_LABELS: Record<string, string> = {
   quick: 'Quick actions',
@@ -99,7 +100,7 @@ export default function Home() {
             return (
               <div key={v.id} className="card media-card" onClick={() => { playVideo(v.id); navigate('/video/' + v.id) }}>
                 <div className="media-thumb vp-card-thumb" style={{ aspectRatio: '16/9' }}>
-                  {v.thumbnail ? <img src={v.thumbnail} alt={v.name} loading="lazy" /> : <div className="thumb-fallback"><VideoIcon size={26} color="var(--accent)" /></div>}
+                  <VideoThumb video={v} size={26} />
                   <div className="play-overlay"><Play size={28} color="white" /></div>
                   {v.duration > 0 && <span style={{ position: 'absolute', right: 6, bottom: 8, background: 'rgba(0,0,0,.78)', color: '#fff', fontSize: 11, padding: '1px 6px', borderRadius: 6 }}>{formatTime(v.duration)}</span>}
                   <span className="vp-card-progress"><span style={{ width: pct + '%' }} /></span>

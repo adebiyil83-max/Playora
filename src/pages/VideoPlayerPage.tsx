@@ -5,7 +5,7 @@ import { formatTime } from '../utils/format'
 import { nextEpisode, previousEpisode, seriesInfoOf, episodeLabel } from '../utils/videoOrg'
 import { refreshNativeStreamUrls } from '../utils/nativeMedia'
 import {
-  hasNative, nativeCast, nativeGetVolume, nativeSetVolume, nativeSetScreenBrightness, nativeSetOrientation, nativeSetImmersive,
+  hasNative, nativeCast, nativeGetVolume, nativeSetVolume, nativeSetScreenBrightness, nativeSetOrientation, nativeSetVideoEdgeToEdge,
   nativeStartMediaSession, nativeStopMediaSession, nativeSetPipEnabled, nativeEnterPip,
   nativeRequestNotificationPermission, nativeSaveScreenshot, nativeUpdateMediaSessionFull, nativeUpdateWidget,
   nativeSubtitleHash,
@@ -100,6 +100,8 @@ export default function VideoPlayerPage() {
   const [onlineBusy, setOnlineBusy] = useState(false)
   const [onlineDownloading, setOnlineDownloading] = useState<number | null>(null)
   const [onlineError, setOnlineError] = useState('')
+  const [onlineEmpty, setOnlineEmpty] = useState('')
+  const [subSuccess, setSubSuccess] = useState('')
   const [pipActive, setPipActive] = useState(false)
   const [audioTracks, setAudioTracks] = useState<{ index: number; label: string }[]>([])
   const [activeAudio, setActiveAudio] = useState(0)
@@ -193,6 +195,9 @@ export default function VideoPlayerPage() {
   const subBlockRef = useRef<HTMLDivElement>(null)
   const subYLiveRef = useRef<number | null>(null)
   const dragRafRef = useRef<number | null>(null)
+  const noUiFlashRef = useRef(false)
+  const noUiFlashTimer = useRef<number | null>(null)
+  const subSuccessTimer = useRef<number | null>(null)
 
   durationRef.current = duration
   showControlsRef.current = showControls
@@ -327,20 +332,18 @@ export default function VideoPlayerPage() {
     })
     bump()
   }
+  // Single tap: show the complete player controls, or hide them again. Priority is given to
+  // whichever action matches the current state: visible controls hide, hidden controls show.
+  // While playing, shown controls hide again after about four seconds. While paused they stay
+  // until the next tap.
   const toggleControls = () => {
-    if (showControlsRef.current && playingRef.current) {
+    if (showControlsRef.current) {
       clearHide()
       setShowControls(false)
     } else {
       setShowControls(true)
       scheduleHide()
     }
-  }
-  /** Tapping the video while paused resumes playback; controls then hide after 4 seconds. */
-  const resumeFromTap = () => {
-    setShowControls(true)
-    playNow()
-    scheduleHide()
   }
   /** Close the floating player panel (subtitles, speed, audio...) and drop its reference. */
   const closePanel = () => {
@@ -366,15 +369,17 @@ export default function VideoPlayerPage() {
     if (!v.paused && !v.ended) {
       playingRef.current = true
       setPlaying(true)
-      setShowControls(true)
-      scheduleHide()
+      if (!noUiFlashRef.current) { setShowControls(true); scheduleHide() }
       return
     }
     try {
       const p = v.play()
       if (p && typeof p.then === 'function') {
         p.then(() => {
-          if (!v.paused) { playingRef.current = true; setPlaying(true); setShowControls(true); scheduleHide() }
+          if (!v.paused) {
+            playingRef.current = true; setPlaying(true)
+            if (!noUiFlashRef.current) { setShowControls(true); scheduleHide() }
+          }
         }).catch(() => { /* blocked or not ready */ })
       }
     } catch { /* ignore */ }
@@ -385,8 +390,7 @@ export default function VideoPlayerPage() {
     if (!v.paused) { try { v.pause() } catch { /* ignore */ } }
     playingRef.current = false
     setPlaying(false)
-    clearHide()
-    setShowControls(true)
+    if (!noUiFlashRef.current) { clearHide(); setShowControls(true) }
   }
   const togglePlay = () => {
     const v = vref.current
@@ -407,15 +411,19 @@ export default function VideoPlayerPage() {
     return () => document.removeEventListener('fullscreenchange', onFs)
   }, [])
 
-  // Android system bars follow the player controls: visible with the controls, hidden with them.
-  // Outside the player (Back, floating player, delete) the bars always come back.
+  // Android status bar during video: always visible with a fully transparent background.
+  // The movie plays edge-to-edge behind it (no black strip, no extra top padding, no resize).
+  // It stays transparent while playing, paused and with controls shown or hidden. The normal
+  // app window is restored when the player closes (or when the floating PiP window opens).
   useEffect(() => {
-    if (!hasNative('setImmersive')) return
-    try { nativeSetImmersive(pipActive ? true : !showControls) } catch { /* ignore */ }
-  }, [showControls, pipActive])
-  useEffect(() => () => {
-    if (hasNative('setImmersive')) { try { nativeSetImmersive(false) } catch { /* ignore */ } }
+    if (!hasNative('setVideoEdgeToEdge')) return
+    try { nativeSetVideoEdgeToEdge(true) } catch { /* ignore */ }
+    return () => { try { nativeSetVideoEdgeToEdge(false) } catch { /* ignore */ } }
   }, [])
+  useEffect(() => {
+    if (!hasNative('setVideoEdgeToEdge')) return
+    try { nativeSetVideoEdgeToEdge(!pipActive) } catch { /* ignore */ }
+  }, [pipActive])
 
   useEffect(() => () => {
     if (hideTimer.current !== null) window.clearTimeout(hideTimer.current)
@@ -427,6 +435,8 @@ export default function VideoPlayerPage() {
     if (feedbackTimer.current !== null) window.clearTimeout(feedbackTimer.current)
     if (skipTimer.current !== null) window.clearTimeout(skipTimer.current)
     if (dragRafRef.current !== null) cancelAnimationFrame(dragRafRef.current)
+    if (noUiFlashTimer.current !== null) window.clearTimeout(noUiFlashTimer.current)
+    if (subSuccessTimer.current !== null) window.clearTimeout(subSuccessTimer.current)
     try { audioCtxRef.current?.close?.() } catch { /* ignore */ }
   }, [])
 
@@ -524,9 +534,9 @@ export default function VideoPlayerPage() {
     const onPlayEv = () => {
       playingRef.current = true
       setPlaying(true)
-      // Playing: controls come back for about four seconds, then they and the bars hide together.
-      setShowControls(true)
-      scheduleHide()
+      // Playing: controls come back for about four seconds, then they hide. A centre double tap
+      // changes only the playback state, so it never flashes the complete controls.
+      if (!noUiFlashRef.current) { setShowControls(true); scheduleHide() }
     }
     // The picture itself is the source of truth. If Android or the browser pauses the video,
     // the controls, notification and widget follow the real state.
@@ -534,9 +544,8 @@ export default function VideoPlayerPage() {
       if (handedOverRef.current) return
       playingRef.current = false
       setPlaying(false)
-      // Paused: controls and the system bars stay visible until playback starts again.
-      clearHide()
-      setShowControls(true)
+      // Paused: controls stay visible until the next tap. Centre double tap does not open them.
+      if (!noUiFlashRef.current) { clearHide(); setShowControls(true) }
     }
     const onEnd = () => {
       playingRef.current = false
@@ -1250,6 +1259,7 @@ export default function VideoPlayerPage() {
         setOnlineDetected(info.title + (info.season && info.episode ? ` · Season ${info.season} · Episode ${info.episode}` : '') + (info.year ? ` · ${info.year}` : ''))
         setOnlineLang(settings.subtitleSearchLanguage || 'en')
         setOnlineError('')
+        setOnlineEmpty('')
         setOnlineResults([])
         const url = video.url
         const existing = hashCacheRef.current && hashCacheRef.current.url === url ? hashCacheRef.current : null
@@ -1273,9 +1283,12 @@ export default function VideoPlayerPage() {
   }
 
   const runOnlineSearch = async () => {
+    if (onlineBusy) return
     if (!onlineQuery.trim()) { setOnlineError('Enter a movie or series name.'); return }
     setOnlineBusy(true)
     setOnlineError('')
+    setOnlineEmpty('')
+    setOnlineResults([])
     let hash = fileHash
     const entry = video && hashCacheRef.current && hashCacheRef.current.url === video.url ? hashCacheRef.current : null
     if (entry) {
@@ -1295,24 +1308,41 @@ export default function VideoPlayerPage() {
       moviebytesize: hash?.size,
     })
     setOnlineResults(res.results)
-    setOnlineError(res.error || (res.results.length ? '' : 'No subtitles found. Try a shorter title, another language or the year.'))
+    if (res.error) setOnlineError(res.error)
+    else if (res.results.length === 0) setOnlineEmpty(`No subtitles found for "${onlineQuery.trim()}" in this language. Try a shorter title, another year or another language.`)
     setOnlineBusy(false)
   }
 
+  const showSubSuccess = (msg: string) => {
+    setSubSuccess(msg)
+    if (subSuccessTimer.current !== null) window.clearTimeout(subSuccessTimer.current)
+    subSuccessTimer.current = window.setTimeout(() => {
+      subSuccessTimer.current = null
+      setSubSuccess('')
+    }, 1200)
+  }
+
   const downloadOnline = async (item: OnlineSubtitle) => {
-    if (!video) return
+    if (!video || onlineDownloading !== null) return
     setOnlineDownloading(item.fileId)
     setOnlineError('')
-    const res = await downloadOpenSubtitle({
-      proxyUrl: settings.opensubtitlesProxyUrl || '',
-      username: settings.opensubtitlesUsername || '',
-      password: settings.opensubtitlesPassword || '',
-      fileId: item.fileId,
-    })
+    setOnlineEmpty('')
+    let res: Awaited<ReturnType<typeof downloadOpenSubtitle>>
+    try {
+      res = await downloadOpenSubtitle({
+        proxyUrl: settings.opensubtitlesProxyUrl || '',
+        username: settings.opensubtitlesUsername || '',
+        password: settings.opensubtitlesPassword || '',
+        fileId: item.fileId,
+      })
+    } catch (e: any) {
+      res = { error: e?.message || 'The subtitle could not be downloaded.' }
+    }
     setOnlineDownloading(null)
-    if (res.error || !res.text) { setOnlineError(res.error || 'The subtitle could not be downloaded.'); return }
+    if (res.error || !res.text) { setOnlineError(res.error || 'The subtitle could not be downloaded. Check your internet connection and try again.'); return }
     const name = res.fileName || item.fileName || (onlineQuery + '.srt')
-    if (!parseSubtitle(res.text, name).length) {
+    const cues = parseSubtitle(res.text, name)
+    if (!cues.length) {
       setOnlineError(`The downloaded file (${name}) has no readable subtitle lines. Try another result.`)
       return
     }
@@ -1320,11 +1350,15 @@ export default function VideoPlayerPage() {
     const lang = detected !== 'Unknown' ? detected : (item.language || onlineLang)
     const list = saveDownloadedSubtitle(video.id, { name, language: lang, text: res.text })
     setDownloadedSubs(list)
+    // Replace the previously selected external subtitle: old cues are dropped at once and only
+    // the new downloaded subtitle is active. Playback is not interrupted.
     applySubtitleChoice({ kind: 'inline', name, text: res.text, language: lang })
     setSubNotice(`Subtitle downloaded and loaded: ${name}${typeof res.remaining === 'number' ? ` · ${res.remaining} downloads left today` : ''}`)
     setOnlineResults([])
     setOnlineOpen(false)
     closePanel()
+    // Brief success message on the video screen, dismissed automatically after about a second.
+    showSubSuccess('Subtitle downloaded successfully')
     bump()
   }
 
@@ -1475,7 +1509,11 @@ export default function VideoPlayerPage() {
   const handleDoubleTap = (region: Side) => {
     if (lockedRef.current) return
     if (region === 'center') {
+      // Centre double tap: pause or resume only. No complete controls, seek bar or menus.
       const wasPlaying = !!vref.current && !vref.current.paused && !vref.current.ended
+      noUiFlashRef.current = true
+      if (noUiFlashTimer.current !== null) window.clearTimeout(noUiFlashTimer.current)
+      noUiFlashTimer.current = window.setTimeout(() => { noUiFlashRef.current = false }, 500)
       togglePlay()
       flashFeedback('center', wasPlaying ? 'Pause' : 'Play')
     } else if (region === 'left') {
@@ -1499,19 +1537,19 @@ export default function VideoPlayerPage() {
     const now = Date.now()
     const prev = lastTapRef.current
     if (prev && now - prev.time < 320 && prev.region === region) {
+      // Double tap: only its own action runs. The waiting single tap is cancelled, so the
+      // complete controls are never opened briefly. The skip/play indicator stays as feedback.
       lastTapRef.current = null
       if (pendingSingleRef.current !== null) { window.clearTimeout(pendingSingleRef.current); pendingSingleRef.current = null }
       handleDoubleTap(region)
-      bump()
       return
     }
     lastTapRef.current = { time: now, region }
     if (pendingSingleRef.current !== null) window.clearTimeout(pendingSingleRef.current)
+    // Wait briefly to tell a single tap from a double tap. A single tap toggles the controls.
     pendingSingleRef.current = window.setTimeout(() => {
       pendingSingleRef.current = null
-      // While paused the controls stay visible; a tap on the video starts playback again.
-      if (!playingRef.current && !lockedRef.current && !panelRef.current) resumeFromTap()
-      else toggleControls()
+      if (!lockedRef.current && !panelRef.current) toggleControls()
     }, 300)
   }
 
@@ -1595,21 +1633,22 @@ export default function VideoPlayerPage() {
       cancelHold()
       if (Math.abs(dx) > Math.abs(dy)) {
         g.mode = 'seek'
+        // Hold-and-drag seek: keep the complete controls hidden; only the timestamp preview shows.
         clearHide()
-        setShowControls(true)
       } else {
-        // Left side of the screen = brightness, right side = volume.
+        // Left side of the screen = brightness, right side = volume. These gestures show only
+        // their own percentage indicator and never open the complete player controls.
         const relX = (g.x - (rect ? rect.left : 0)) / width
         g.mode = relX < 0.5 ? 'bright' : 'vol'
         clearHide()
-        setShowControls(true)
       }
     }
     if (g.mode === 'seek') {
-      // Continuous seeking: the delta follows the finger second by second.
+      // Hold-and-drag seek: relative to where the finger started. A full-width drag moves through
+      // the whole video, so small finger moves change only a small amount of time and no cap
+      // (no 15-second limit) stops seeking across the entire movie.
       const dur = durationRef.current || (vref.current && isFinite(vref.current.duration) ? vref.current.duration : 0)
-      // Continuous swipe seek: a full-width swipe moves 15% of the video (30 s .. 2 min).
-      const span = Math.min(120, Math.max(30, dur * 0.15))
+      const span = dur > 0 ? dur : 0
       const target = Math.max(0, Math.min(dur || 1e9, g.startTime + (dx / width) * span))
       const delta = Math.round(target - g.startTime)
       const next = { delta, target, from: g.startTime }
@@ -1619,7 +1658,9 @@ export default function VideoPlayerPage() {
     }
     const height = Math.max(1, rect ? rect.height : window.innerHeight)
     if (g.mode === 'bright') {
-      const next = Math.max(0.05, Math.min(1, g.startBright - dy / (height * 0.7)))
+      // Gradual brightness: the full range needs about two screen heights of finger travel, so
+      // a small movement gives a small change and there are no sudden jumps.
+      const next = Math.max(0.05, Math.min(1, g.startBright - dy / (height * 2)))
       brightnessRef.current = next
       setBrightness(next)
       if (hasNative('setScreenBrightness')) { try { nativeSetScreenBrightness(next) } catch { /* ignore */ } }
@@ -1627,7 +1668,8 @@ export default function VideoPlayerPage() {
       return
     }
     if (g.mode === 'vol') {
-      const next = Math.max(0, Math.min(1, g.startVol - dy / (height * 0.7)))
+      // Smooth volume: about one and a half screen heights for the full range.
+      const next = Math.max(0, Math.min(1, g.startVol - dy / (height * 1.5)))
       volRef.current = next
       setVol(next)
       showGestureHud('vol', next)
@@ -1667,10 +1709,15 @@ export default function VideoPlayerPage() {
         if (seekToastTimer.current !== null) window.clearTimeout(seekToastTimer.current)
         seekToastTimer.current = window.setTimeout(() => setSeekToast(''), 1400)
       }
-      bump()
+      // The complete controls stay as they were. Resume the auto-hide only if they were visible.
+      if (showControlsRef.current && playingRef.current) scheduleHide()
       return
     }
-    if (g && (g.mode === 'bright' || g.mode === 'vol')) return
+    if (g && (g.mode === 'bright' || g.mode === 'vol')) {
+      // Resume the auto-hide only if the controls were already visible before the gesture.
+      if (showControlsRef.current && playingRef.current) scheduleHide()
+      return
+    }
     if (wasHolding) return
     if (Math.abs(dx) > 12 || Math.abs(dy) > 12) return
     processTap(region)
@@ -1869,15 +1916,30 @@ export default function VideoPlayerPage() {
                       <input className="vp-input vp-ep" type="number" min={1} placeholder="E" value={onlineEpisode} onChange={e => setOnlineEpisode(e.target.value)} aria-label="Episode" />
                     </>
                   )}
-                  <button type="button" className="vp-chip active vp-search-btn" disabled={onlineBusy || !onlineQuery.trim()} onClick={() => void runOnlineSearch()}>
-                    <Search size={12} style={{ verticalAlign: 'middle' }} /> {onlineBusy ? 'Searching…' : 'Search'}
+                  <button type="button" className="vp-chip active vp-search-btn" disabled={onlineBusy || !onlineQuery.trim()} onClick={() => void runOnlineSearch()} aria-busy={onlineBusy}>
+                    {onlineBusy ? <span className="vp-sub-spinner" aria-hidden="true" /> : <Search size={12} style={{ verticalAlign: 'middle' }} />} {onlineBusy ? 'Searching…' : 'Search'}
                   </button>
                 </div>
                 {onlineDetected && <div className="vp-panel-note" title="Title detected from the file name. You can edit it above.">{onlineDetected}</div>}
-                {onlineError && <div className="vp-panel-note vp-msg-error">{onlineError}</div>}
+                {onlineBusy && (
+                  <div className="vp-sub-loading" role="status" aria-live="polite">
+                    <span className="vp-sub-spinner" aria-hidden="true" />
+                    <span>Searching for subtitles…</span>
+                    <span className="vp-sub-progress" aria-hidden="true"><i /></span>
+                  </div>
+                )}
+                {onlineDownloading !== null && !onlineBusy && (
+                  <div className="vp-sub-loading" role="status" aria-live="polite">
+                    <span className="vp-sub-spinner" aria-hidden="true" />
+                    <span>Downloading subtitle…</span>
+                    <span className="vp-sub-progress" aria-hidden="true"><i /></span>
+                  </div>
+                )}
+                {onlineError && <div className="vp-panel-note vp-msg-error" role="alert">{onlineError}</div>}
+                {onlineEmpty && !onlineBusy && <div className="vp-sub-empty" role="status">{onlineEmpty}</div>}
                 {onlineResults.length > 0 && (
-                  <div className="vp-online-results">
-                    <div className="vp-panel-note">Tap a subtitle to download and use it now.</div>
+                  <div className="vp-online-results" aria-busy={onlineDownloading !== null}>
+                    <div className="vp-panel-note">{onlineDownloading !== null ? 'Downloading subtitle… Please wait.' : 'Tap a subtitle to download and use it now.'}</div>
                     {onlineResults.slice(0, 20).map(r => (
                       <button key={r.id} type="button" className="vp-result" disabled={onlineDownloading !== null} onClick={() => void downloadOnline(r)}>
                         <span className="vp-result-top">
@@ -1887,7 +1949,7 @@ export default function VideoPlayerPage() {
                           <span className="vp-result-name">{r.fileName}</span>
                         </span>
                         <span className="vp-result-meta">
-                          {r.release ? r.release + ' · ' : ''}{r.format}{r.uploadDate ? ' · ' + r.uploadDate.slice(0, 10) : ''} · {onlineDownloading === r.fileId ? 'Downloading…' : `${r.downloads} downloads`} <Download size={11} style={{ verticalAlign: 'middle' }} />
+                          {r.release ? r.release + ' · ' : ''}{r.format}{r.uploadDate ? ' · ' + r.uploadDate.slice(0, 10) : ''} · {onlineDownloading === r.fileId ? 'Downloading subtitle…' : `${r.downloads} downloads`} <Download size={11} style={{ verticalAlign: 'middle' }} />
                         </span>
                       </button>
                     ))}
@@ -2133,6 +2195,11 @@ export default function VideoPlayerPage() {
         )}
         {holdSpeed && <div className="vp-hold-badge" data-player-ui><FastForward size={16} /> 2x speed · release to restore</div>}
         {seekToast && <div className="vp-seek-toast" aria-live="polite">{seekToast}</div>}
+        {subSuccess && (
+          <div className="vp-sub-success" data-player-ui role="status" aria-live="polite">
+            <CheckCircle2 size={16} /> {subSuccess}
+          </div>
+        )}
 
         {/* Continuous swipe-seek feedback: seconds moved and destination time */}
         {swipeSeek && (
