@@ -2741,7 +2741,6 @@ public class MainActivity extends AppCompatActivity {
                     if (controller != null) {
                         controller.setAppearanceLightStatusBars(false);
                         controller.setAppearanceLightNavigationBars(false);
-                        controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_DEFAULT);
                         controller.show(WindowInsetsCompat.Type.systemBars());
                     }
                 } else {
