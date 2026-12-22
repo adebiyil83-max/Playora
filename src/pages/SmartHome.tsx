@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { QrCode, Wifi, Tv, Smartphone } from 'lucide-react'
+import { qrDataUrl } from '../utils/qr'
 
 export default function SmartHome() {
   const [room, setRoom] = useState('playora-room')
@@ -13,11 +14,11 @@ export default function SmartHome() {
     return () => c.close()
   }, [room])
 
+  // Commands are sent to the other PLAYORA tab/window on the same room. They control its playback.
   const send = (cmd: string) => bc?.postMessage(cmd)
 
   const qrData = `playora://pair?room=${encodeURIComponent(room)}`
-  // simple QR via external service (informational)
-  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(qrData)}`
+  const qrSrc = qrDataUrl(qrData, 3)
 
   return (
     <div className="fade-in">
@@ -26,11 +27,11 @@ export default function SmartHome() {
       <div className="card" style={{ marginBottom: 16 }}>
         <h3 style={{ marginBottom: 8 }}><QrCode size={16} style={{ verticalAlign: 'middle' }} /> Device pairing (QR)</h3>
         <div className="row" style={{ gap: 12, alignItems: 'center' }}>
-          <img src={qrUrl} alt="QR" style={{ width: 180, height: 180, borderRadius: 8 }} />
+          {qrSrc ? <img src={qrSrc} alt="Pairing QR code" style={{ width: 180, height: 180, borderRadius: 8, background: '#fff', padding: 4 }} /> : <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>QR code could not be generated for this room name. Use the room name text instead.</div>}
           <div>
             <div style={{ fontSize: 13 }}>Room: <b>{room}</b></div>
-            <input className="input" value={room} onChange={e => setRoom(e.target.value)} style={{ marginTop: 8, width: 200 }} />
-            <div style={{ fontSize: 12, color: 'var(--fg-muted)', marginTop: 6 }}>Scan to pair another tab/device on same origin.</div>
+            <input className="input" value={room} onChange={e => setRoom(e.target.value)} style={{ marginTop: 8, width: 200 }} aria-label="Pairing room" />
+            <div style={{ fontSize: 12, color: 'var(--fg-muted)', marginTop: 6 }}>Open this page in another PLAYORA tab or window and use the same room name to control it from here. Both must be on the same site.</div>
           </div>
         </div>
       </div>
@@ -42,6 +43,7 @@ export default function SmartHome() {
             <button key={c} className="btn btn-ghost" onClick={() => send(c)}>{c}</button>
           ))}
         </div>
+        <div style={{ fontSize: 11, color: 'var(--fg-muted)', marginTop: 6 }}>These buttons control playback in the other open PLAYORA tab/window that uses the same room name. This page does not control itself.</div>
         <div style={{ marginTop: 8, maxHeight: 120, overflowY: 'auto', fontSize: 12, color: 'var(--fg-muted)' }}>
           {messages.map((m,i) => <div key={i}>{m}</div>)}
         </div>

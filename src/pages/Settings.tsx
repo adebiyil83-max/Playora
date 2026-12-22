@@ -7,7 +7,7 @@ import {
   describeDiagnostics, getNativeScanState, importNativeMedia, nativeMediaSupported, nativeOpenSettings,
   subscribeNativeScan,
 } from '../utils/nativeMedia'
-import { isNative, nativePlatform } from '../utils/native'
+import { hasNative, isNative, nativePlatform, nativeRequestNotificationPermission } from '../utils/native'
 
 export default function Settings() {
   const settings = useStore(s => s.settings)
@@ -30,6 +30,8 @@ export default function Settings() {
   const [proxyCheck, setProxyCheck] = useState<{ ok: boolean; checking: boolean; error?: string }>({ ok: false, checking: true })
   const [proxyCheckTick, setProxyCheckTick] = useState(0)
   const [showDev, setShowDev] = useState(false)
+  const [lockMsg, setLockMsg] = useState('')
+  const [notifMsg, setNotifMsg] = useState('')
   const devTaps = useRef(0)
   const subtitleProxyUrl = settings.opensubtitlesProxyUrl || ''
   const tapVersion = () => {
@@ -152,6 +154,18 @@ export default function Settings() {
         <Row label="Auto-play next episode">
           <button className={'toggle' + (settings.autoNextEpisode ? ' on' : '')} onClick={() => setSettings({ autoNextEpisode: !settings.autoNextEpisode })} aria-label="Auto-play next episode" />
         </Row>
+        <Row label="Pause music when a video plays">
+          <button className={'toggle' + (settings.pauseMusicOnVideo ? ' on' : '')} onClick={() => setSettings({ pauseMusicOnVideo: !settings.pauseMusicOnVideo })} aria-label="Pause music when a video plays" />
+        </Row>
+        <div style={{ fontSize: 11, color: 'var(--fg-muted)', lineHeight: 1.5, padding: '0 0 8px' }}>
+          When on, music pauses as soon as a video starts, so music and video sound never play together. Turn it off only if you want both at once.
+        </div>
+        {hasNative('requestNotificationPermission') && (
+          <Row label="Playback notifications">
+            <button type="button" className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => { try { nativeRequestNotificationPermission() } catch { /* ignore */ } setNotifMsg('Notification permission requested. Allow it so background playback controls appear in the notification shade.') }}>Allow notifications</button>
+          </Row>
+        )}
+        {notifMsg && <div style={{ fontSize: 11.5, color: 'var(--accent)', padding: '0 0 8px' }}>{notifMsg}</div>}
         <Row label="Sleep fade-out">
           <select className="select" style={{ width: 110 }} value={settings.sleepFadeSeconds} onChange={e => setSettings({ sleepFadeSeconds: +e.target.value })}>
             {[0, 5, 10, 15, 30].map(s => <option key={s} value={s}>{s} sec</option>)}
@@ -177,8 +191,8 @@ export default function Settings() {
         <Row label="Quick Control floating button">
           <button className={'toggle' + (settings.quickControl ? ' on' : '')} onClick={() => setSettings({ quickControl: !settings.quickControl })} aria-label="Quick Control" />
         </Row>
-        <Row label="Lyrics lookup">
-          <span style={{ fontSize: 12, color: 'var(--fg-muted)', textAlign: 'right', maxWidth: 220 }}>LRCLIB (free, no key). Lyrics open from the player and the More → Lyrics page.</span>
+        <Row label="Lyrics source">
+          <span style={{ fontSize: 12, color: 'var(--fg-muted)', textAlign: 'right', maxWidth: 220 }}>Lyrics come from LRCLIB (free, no key). Open them from the full music player or More → Lyrics.</span>
         </Row>
         <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
           <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>Playback profiles</div>
@@ -222,12 +236,19 @@ export default function Settings() {
           </div>
         </Row>
         <Row label="Subtitle position">
-          <div className="row" style={{ gap: 6 }}>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
             {(['bottom', 'center', 'top'] as const).map(p => (
-              <button key={p} className={'chip' + (settings.subtitlePrefs.position === p ? ' active' : '')} onClick={() => setSettings({ subtitlePrefs: { ...settings.subtitlePrefs, position: p } })} style={{ textTransform: 'capitalize' }}>{p}</button>
+              <button key={p} className={'chip' + (settings.subtitlePrefs.position === p && settings.subtitlePrefs.y == null ? ' active' : '')} onClick={() => setSettings({ subtitlePrefs: { ...settings.subtitlePrefs, position: p, y: null } })} style={{ textTransform: 'capitalize' }}>{p}</button>
             ))}
+            {settings.subtitlePrefs.y != null && (
+              <button className="chip" onClick={() => setSettings({ subtitlePrefs: { ...settings.subtitlePrefs, position: 'bottom', y: null } })}>Reset dragged position</button>
+            )}
           </div>
         </Row>
+        <div style={{ fontSize: 11, color: 'var(--fg-muted)', lineHeight: 1.5, padding: '0 0 8px' }}>
+          In the video player, press and hold the subtitle text and drag it up or down. It stays inside the movie picture, is saved for that video, and becomes your default position.
+          {settings.subtitlePrefs.y != null ? ` Current saved height: ${Math.round(settings.subtitlePrefs.y * 100)}% from the top.` : ''}
+        </div>
         <Row label="Subtitle background">
           <button className={'toggle' + (settings.subtitlePrefs.background ? ' on' : '')} onClick={() => setSettings({ subtitlePrefs: { ...settings.subtitlePrefs, background: !settings.subtitlePrefs.background } })} aria-label="Subtitle background" />
         </Row>
@@ -281,12 +302,33 @@ export default function Settings() {
         <h3 style={{ marginBottom: 8 }}>Privacy & security</h3>
         <Row label="App lock (PIN)">
           <div className="row" style={{ gap: 8 }}>
-            <button className={'toggle' + (settings.appLock ? ' on' : '')} onClick={() => setSettings({ appLock: !settings.appLock })} />
-            {settings.appLock && (
-              <input className="input" style={{ width: 100 }} type="password" maxLength={6} placeholder="PIN" value={settings.appLockPin} onChange={e => setSettings({ appLockPin: e.target.value })} />
-            )}
+            <input
+              className="input"
+              style={{ width: 110 }}
+              type="password"
+              inputMode="numeric"
+              maxLength={6}
+              placeholder="4–6 digits"
+              value={settings.appLockPin}
+              aria-label="App lock PIN"
+              onChange={e => { setSettings({ appLockPin: e.target.value.replace(/\D/g, '').slice(0, 6) }); setLockMsg('') }}
+            />
+            <button
+              className={'toggle' + (settings.appLock ? ' on' : '')}
+              aria-label="App lock (PIN)"
+              onClick={() => {
+                if (settings.appLock) { setSettings({ appLock: false }); setLockMsg('App lock off.'); return }
+                if (!/^\d{4,6}$/.test(settings.appLockPin || '')) { setLockMsg('Enter a 4 to 6 digit PIN first, then turn on App lock.'); return }
+                setSettings({ appLock: true })
+                setLockMsg('App lock on. PLAYORA will ask for this PIN the next time the app opens.')
+              }}
+            />
           </div>
         </Row>
+        {lockMsg && <div style={{ fontSize: 12, color: 'var(--accent)', marginTop: 8 }}>{lockMsg}</div>}
+        <div style={{ fontSize: 11, color: 'var(--fg-muted)', lineHeight: 1.5, marginTop: 8 }}>
+          App lock asks for your PIN when PLAYORA opens. Use 4 to 6 digits. Keep the PIN safe; there is no recovery if you forget it.
+        </div>
       </div>
 
       <div className="card" style={{ marginBottom: 16 }}>
@@ -294,10 +336,10 @@ export default function Settings() {
         <Row label="Tracks"><span>{tracks.length}</span></Row>
         <Row label="Videos"><span>{videos.length}</span></Row>
         <Row label="Clear music library">
-          <button className="btn btn-ghost" onClick={clearTracks}><Trash2 size={14} /> Clear</button>
+          <button className="btn btn-ghost" onClick={() => { if (window.confirm('Clear the music library in PLAYORA? Files on your device are NOT deleted.')) clearTracks() }}><Trash2 size={14} /> Clear</button>
         </Row>
         <Row label="Clear video library">
-          <button className="btn btn-ghost" onClick={clearVideos}><Trash2 size={14} /> Clear</button>
+          <button className="btn btn-ghost" onClick={() => { if (window.confirm('Clear the video library in PLAYORA? Files on your device are NOT deleted.')) clearVideos() }}><Trash2 size={14} /> Clear</button>
         </Row>
       </div>
 
@@ -413,7 +455,7 @@ export default function Settings() {
         <Row label="App"><span>PLAYORA</span></Row>
         <Row label="Tagline"><span>Music. Videos. Your World.</span></Row>
         <Row label="Version">
-          <button type="button" className="btn btn-ghost" style={{ padding: '4px 10px', fontSize: 12 }} onClick={tapVersion} aria-label="Version 4.7.0">4.7.0</button>
+          <button type="button" className="btn btn-ghost" style={{ padding: '4px 10px', fontSize: 12 }} onClick={tapVersion} aria-label="Version 4.8.0">4.8.0</button>
         </Row>
         <Row label="Platform"><span>Android app (WebView) and web</span></Row>
       </div>

@@ -19,7 +19,6 @@ const VIEWS = [
   { id: 'movies', label: 'Movies' },
   { id: 'series', label: 'Series' },
   { id: 'shorts', label: 'Short Videos' },
-  { id: 'continue', label: 'Continue Watching' },
   { id: 'folders', label: 'Folders' },
   { id: 'watchlist', label: 'Watchlist' },
   { id: 'collections', label: 'Collections' },
@@ -133,14 +132,12 @@ export default function Videos() {
     else if (view === 'shorts') list = list.filter(v => videoCategoryOf(v) === 'short')
     else if (view === 'fav') list = list.filter(v => v.favorite)
     else if (view === 'watchlist') list = list.filter(v => inWatchlist(v.id))
-    else if (view === 'continue') list = list.filter(v => v.position > 2 && v.lastWatchedAt && !v.watched)
     else if (view === 'collections' && drill) {
       const col = collections.find(c => c.id === drill)
       list = col ? list.filter(v => col.videoIds.includes(v.id)) : []
     }
     if (view === 'added') return [...list].sort((a, b) => b.addedAt - a.addedAt).slice(0, 60)
     if (view === 'watched') return [...list].filter(v => v.lastWatchedAt).sort((a, b) => (b.lastWatchedAt || 0) - (a.lastWatchedAt || 0)).slice(0, 40)
-    if (view === 'continue') return [...list].sort((a, b) => (b.lastWatchedAt || 0) - (a.lastWatchedAt || 0))
     if (view === 'series' && drill) return list
     return applyFilters(list)
   }, [searched, view, drill, formatF, statusF, sort, series, watchlist, collections])
@@ -172,7 +169,6 @@ export default function Videos() {
     movies: 'No movies yet. Videos that are 30 minutes or longer (and are not series episodes) appear here.',
     series: 'No series detected. Files like "Show Name S01E02.mp4" (also "1x02" or "Season 1 Episode 2") are grouped into series automatically. You can also set any video to Series from its card.',
     shorts: 'No short videos yet. Videos shorter than 30 minutes appear here.',
-    continue: 'Start a video and it will appear here so you can resume it.',
     fav: 'Tap the heart on a video to add it to favourites.',
     watchlist: 'Open a video card and press the watchlist button (clock) to add it here.',
     folders: 'No folders yet. Add videos or connect a device folder in Settings → Device storage & files.',

@@ -25,7 +25,7 @@ import {
   AudioLines, CheckCircle2, Circle, BookmarkPlus, Bookmark, SkipForward, SkipBack, Cast, ListVideo, Camera,
   PictureInPicture2, Layers, Moon, Repeat, SlidersHorizontal, FlipHorizontal,
   VolumeX, Volume2, Headphones, Gauge, FastForward, Monitor, AlignLeft, Info, ZoomIn, Subtitles as SubIcon,
-  Search, Download, Globe, Palette, Sparkles, Wand2, Languages, FileText, RotateCw,
+  Search, Download, Globe, Palette, Sparkles, Wand2, Languages, FileText, RotateCw, Rewind,
 } from 'lucide-react'
 import { aiConfigured, translateCuesAi, translateCuesBasic, TRANSLATION_LANGUAGES, translationLanguageLabel } from '../utils/aiSubs'
 
@@ -38,10 +38,10 @@ const MIN_ZOOM = 0.5
 const MAX_ZOOM = 3
 const fmtZoom = (z: number) => (Math.round(z * 100) / 100).toFixed(2) + 'x'
 
-function ToolBtn({ icon: Icon, label, onClick, active, badge, title }: { icon: any; label: string; onClick: () => void; active?: boolean; badge?: string; title?: string }) {
+function ToolBtn({ icon: Icon, label, onClick, active, badge, title, lock }: { icon: any; label: string; onClick: () => void; active?: boolean; badge?: string; title?: string; lock?: boolean }) {
   return (
-    <button type="button" className={'vp-tool' + (active ? ' active' : '')} onClick={(e) => { e.stopPropagation(); onClick() }} title={title || label} aria-label={label}>
-      <span className="vp-tool-circle"><Icon size={16} />{badge && <span className="vp-tool-badge">{badge}</span>}</span>
+    <button type="button" className={'vp-tool' + (active ? ' active' : '')} onClick={(e) => { e.stopPropagation(); onClick() }} title={title || label} aria-label={title || label}>
+      <span className="vp-tool-circle"><Icon size={16} />{badge && <span className="vp-tool-badge">{badge}</span>}{lock && <span className="vp-tool-lock" aria-hidden="true"><Lock size={9} /></span>}</span>
       <span className="vp-tool-label">{label}</span>
     </button>
   )
@@ -122,6 +122,10 @@ export default function VideoPlayerPage() {
   const [panel, setPanel] = useState<Panel>(null)
   const [holdSpeed, setHoldSpeed] = useState(false)
   const [seekFeedback, setSeekFeedback] = useState<{ side: Side; text: string; id: number } | null>(null)
+  const [skipInd, setSkipInd] = useState<{ side: 'left' | 'right'; total: number; target: number; id: number } | null>(null)
+  const [subY, setSubYState] = useState<number | null>(null)
+  const [subDragging, setSubDragging] = useState(false)
+  const [subBlockH, setSubBlockH] = useState(44)
   const [seekToast, setSeekToast] = useState('')
   const [dragging, setDragging] = useState(false)
   const [dragTime, setDragTime] = useState<number | null>(null)
@@ -140,6 +144,8 @@ export default function VideoPlayerPage() {
 
   const vc = settings.videoColour
   const sp = settings.subtitlePrefs
+  const presetSubY = sp.position === 'top' ? 0.1 : sp.position === 'center' ? 0.5 : 0.9
+  const resolvedSubY = subY !== null ? subY : (typeof sp.y === 'number' && isFinite(sp.y) ? sp.y : presetSubY)
 
   const audioCtxRef = useRef<any>(null)
   const audioSourceRef = useRef<any>(null)
@@ -158,7 +164,7 @@ export default function VideoPlayerPage() {
   const draggingRef = useRef(false)
   const dragValueRef = useRef<number | null>(null)
   const dragStartRef = useRef<number | null>(null)
-  const timelineDragRef = useRef<{ left: number; startPos: number; width: number } | null>(null)
+  const timelineDragRef = useRef<{ left: number; startPos: number; width: number; startX?: number; lastX?: number; dur?: number; moved?: boolean; target?: number } | null>(null)
   const durationRef = useRef(0)
   const showControlsRef = useRef(true)
   const lockedRef = useRef(false)
@@ -180,6 +186,13 @@ export default function VideoPlayerPage() {
   const gestureRef = useRef<{ x: number; y: number; startTime: number; mode: 'none' | 'seek' | 'bright' | 'vol'; startVol: number; startBright: number } | null>(null)
   const pinchRef = useRef<{ startDist: number; startZoom: number } | null>(null)
   const pinchingRef = useRef(false)
+  const skipRef = useRef<{ side: 'left' | 'right'; total: number; startPos: number; last: number } | null>(null)
+  const skipTimer = useRef<number | null>(null)
+  const subDragRef = useRef<{ startY: number; startClientY: number; moved: boolean } | null>(null)
+  const subLayerRef = useRef<HTMLDivElement>(null)
+  const subBlockRef = useRef<HTMLDivElement>(null)
+  const subYLiveRef = useRef<number | null>(null)
+  const dragRafRef = useRef<number | null>(null)
 
   durationRef.current = duration
   showControlsRef.current = showControls
@@ -292,6 +305,7 @@ export default function VideoPlayerPage() {
     hideTimer.current = window.setTimeout(() => {
       hideTimer.current = null
       if (draggingRef.current) { scheduleHide(); return }
+      if (subDragRef.current) { scheduleHide(); return }
       // An open settings panel keeps the controls visible until the interaction is finished.
       if (panelRef.current) return
       // While paused the controls stay visible.
@@ -322,6 +336,12 @@ export default function VideoPlayerPage() {
       scheduleHide()
     }
   }
+  /** Tapping the video while paused resumes playback; controls then hide after 4 seconds. */
+  const resumeFromTap = () => {
+    setShowControls(true)
+    playNow()
+    scheduleHide()
+  }
   /** Close the floating player panel (subtitles, speed, audio...) and drop its reference. */
   const closePanel = () => {
     panelRef.current = null
@@ -340,9 +360,13 @@ export default function VideoPlayerPage() {
     const v = vref.current
     if (!v) return
     setResumePrompt(null)
+    // Audio focus: only one medium plays at a time unless the user turned this setting off.
+    const st = useStore.getState()
+    if (st.settings.pauseMusicOnVideo && st.player.isPlaying) st.setIsPlaying(false)
     if (!v.paused && !v.ended) {
       playingRef.current = true
       setPlaying(true)
+      setShowControls(true)
       scheduleHide()
       return
     }
@@ -350,7 +374,7 @@ export default function VideoPlayerPage() {
       const p = v.play()
       if (p && typeof p.then === 'function') {
         p.then(() => {
-          if (!v.paused) { playingRef.current = true; setPlaying(true); scheduleHide() }
+          if (!v.paused) { playingRef.current = true; setPlaying(true); setShowControls(true); scheduleHide() }
         }).catch(() => { /* blocked or not ready */ })
       }
     } catch { /* ignore */ }
@@ -383,13 +407,14 @@ export default function VideoPlayerPage() {
     return () => document.removeEventListener('fullscreenchange', onFs)
   }, [])
 
-  // Android immersive playback: hide the status bar and navigation bar while a video is open.
-  // The normal system bars come back when the player closes (Back, floating player, delete).
+  // Android system bars follow the player controls: visible with the controls, hidden with them.
+  // Outside the player (Back, floating player, delete) the bars always come back.
   useEffect(() => {
-    if (hasNative('setImmersive')) { try { nativeSetImmersive(true) } catch { /* ignore */ } }
-    return () => {
-      if (hasNative('setImmersive')) { try { nativeSetImmersive(false) } catch { /* ignore */ } }
-    }
+    if (!hasNative('setImmersive')) return
+    try { nativeSetImmersive(pipActive ? true : !showControls) } catch { /* ignore */ }
+  }, [showControls, pipActive])
+  useEffect(() => () => {
+    if (hasNative('setImmersive')) { try { nativeSetImmersive(false) } catch { /* ignore */ } }
   }, [])
 
   useEffect(() => () => {
@@ -400,6 +425,8 @@ export default function VideoPlayerPage() {
     if (dragClearTimer.current !== null) window.clearTimeout(dragClearTimer.current)
     if (resumeTimer.current !== null) window.clearTimeout(resumeTimer.current)
     if (feedbackTimer.current !== null) window.clearTimeout(feedbackTimer.current)
+    if (skipTimer.current !== null) window.clearTimeout(skipTimer.current)
+    if (dragRafRef.current !== null) cancelAnimationFrame(dragRafRef.current)
     try { audioCtxRef.current?.close?.() } catch { /* ignore */ }
   }, [])
 
@@ -440,6 +467,11 @@ export default function VideoPlayerPage() {
     setNextUp(null); setCountdown(null); setCastNote(''); setShowCast(false); setTranslateOpen(null); setTranslateNotice('')
     setAbA(null); setAbB(null); setPanel(null); panelRef.current = null
     setZoom(1); setAspect('contain')
+    try {
+      const rawY = localStorage.getItem('playora-sub-y-' + video.id)
+      const n = rawY === null ? NaN : Number(rawY)
+      setSubYState(Number.isFinite(n) && n >= 0 && n <= 1 ? n : null)
+    } catch { setSubYState(null) }
     setDragTime(null); setDragStart(null); setDragging(false); draggingRef.current = false
     v.load()
     const videoId = video.id
@@ -447,9 +479,9 @@ export default function VideoPlayerPage() {
       const d = isFinite(v.duration) ? v.duration : 0
       setDuration(d)
       durationRef.current = d
-      // Only one medium plays at a time: pause music when a video starts.
+      // Audio focus: pause music when a video starts (unless the user turned this setting off).
       const musicState = useStore.getState()
-      if (musicState.player.isPlaying) musicState.setIsPlaying(false)
+      if (musicState.settings.pauseMusicOnVideo && musicState.player.isPlaying) musicState.setIsPlaying(false)
       const at = (v as any).audioTracks
       if (at && at.length > 0) {
         const list: { index: number; label: string }[] = []
@@ -462,7 +494,9 @@ export default function VideoPlayerPage() {
         setActiveAudio(enabled)
       }
       // Resume automatically from the last watched position (or from Background Play).
-      const startAt = bgResumeRef.current !== null ? bgResumeRef.current : (video.position || 0)
+      const startAt = !musicState.settings.resumePlayback
+        ? 0
+        : (bgResumeRef.current !== null ? bgResumeRef.current : (video.position || 0))
       bgResumeRef.current = null
       if (startAt > 3 && (!d || startAt < d - 2)) {
         v.currentTime = startAt
@@ -490,6 +524,9 @@ export default function VideoPlayerPage() {
     const onPlayEv = () => {
       playingRef.current = true
       setPlaying(true)
+      // Playing: controls come back for about four seconds, then they and the bars hide together.
+      setShowControls(true)
+      scheduleHide()
     }
     // The picture itself is the source of truth. If Android or the browser pauses the video,
     // the controls, notification and widget follow the real state.
@@ -497,6 +534,9 @@ export default function VideoPlayerPage() {
       if (handedOverRef.current) return
       playingRef.current = false
       setPlaying(false)
+      // Paused: controls and the system bars stay visible until playback starts again.
+      clearHide()
+      setShowControls(true)
     }
     const onEnd = () => {
       playingRef.current = false
@@ -994,18 +1034,33 @@ export default function VideoPlayerPage() {
 
   const seekTo = (target: number) => {
     const v = vref.current
-    if (!v) return
+    if (!v) return position
     const dur = durationRef.current || (isFinite(v.duration) ? v.duration : 0)
-    const t = Math.max(0, Math.min(dur, target))
+    const t = Math.max(0, Math.min(dur > 0 ? dur : target, target))
     v.currentTime = t
+    // Update the displayed time at once; the next timeupdate confirms the real position.
     setPosition(t)
+    return t
   }
 
   const seekWithFeedback = (delta: number, side: 'left' | 'right') => {
     const v = vref.current
     if (!v) return
-    seekTo(v.currentTime + delta)
-    flashFeedback(side, (delta > 0 ? '+' : '-') + Math.abs(delta) + 's')
+    const now = Date.now()
+    const prev = skipRef.current
+    // Repeated double taps add up: keep the start of this burst and update the total and target.
+    const burst = prev && prev.side === side && now - prev.last < 1600
+    const startPos = burst ? prev!.startPos : v.currentTime
+    const target = seekTo(v.currentTime + delta)
+    const total = Math.round(target - startPos)
+    skipRef.current = { side, total, startPos, last: now }
+    setSkipInd({ side, total, target, id: now })
+    if (skipTimer.current !== null) window.clearTimeout(skipTimer.current)
+    skipTimer.current = window.setTimeout(() => {
+      skipTimer.current = null
+      skipRef.current = null
+      setSkipInd(null)
+    }, 1300)
   }
 
   const toggleMute = () => {
@@ -1035,7 +1090,7 @@ export default function VideoPlayerPage() {
     setOrientationLock(next)
     if (hasNative('setOrientation')) {
       try { nativeSetOrientation(next) } catch { /* ignore */ }
-      setCaptureMsg(next === 'auto' ? 'Orientation: follows phone rotation (both landscape sides)' : next === 'landscape' ? 'Orientation locked: landscape' : 'Orientation locked: portrait')
+      setCaptureMsg(next === 'auto' ? 'Rotation unlocked: follows phone rotation (both landscape sides)' : next === 'landscape' ? 'Orientation locked: landscape' : 'Orientation locked: portrait')
     } else {
       const el = wrapRef.current
       const so: any = (screen as any).orientation
@@ -1053,10 +1108,17 @@ export default function VideoPlayerPage() {
     }
     bump()
   }
-  /** Switch directly between portrait and landscape. Playback keeps going. */
+  /**
+   * Rotation button: lock the orientation that is active right now. Tap again to unlock and let
+   * the phone follow its physical rotation. The video never switches orientation first.
+   */
   const toggleOrientation = async () => {
+    if (orientationLock !== 'auto') {
+      await setOrientationMode('auto')
+      return
+    }
     const isLandscape = typeof window !== 'undefined' && window.innerWidth > window.innerHeight
-    await setOrientationMode(isLandscape ? 'portrait' : 'landscape')
+    await setOrientationMode(isLandscape ? 'landscape' : 'portrait')
   }
 
   const toggleBgPlay = () => {
@@ -1301,7 +1363,17 @@ export default function VideoPlayerPage() {
     else navigate('/videos')
   }
 
-  // ---- timeline dragging: fine, predictable seeking that follows the finger movement ----
+  // ---- timeline dragging: precise relative seeking with a live timestamp preview ----
+  // A full-width drag moves through the whole video duration; a small finger move changes only a
+  // small amount of time. A single tap on the bar still seeks to that exact spot.
+  const previewDragTime = (t: number) => {
+    dragValueRef.current = t
+    if (dragRafRef.current !== null) return
+    dragRafRef.current = requestAnimationFrame(() => {
+      dragRafRef.current = null
+      if (dragValueRef.current !== null) setDragTime(dragValueRef.current)
+    })
+  }
   const beginTimelineDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     if (lockedRef.current) return
     e.stopPropagation()
@@ -1313,47 +1385,65 @@ export default function VideoPlayerPage() {
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
     const dur = durationRef.current || (v && isFinite(v.duration) ? v.duration : 0)
     const width = Math.max(1, rect.width)
-    // Absolute mapping: the thumb follows the finger directly across the whole bar.
-    const rawTarget = dur > 0 ? ((e.clientX - rect.left) / width) * dur : startPos
-    const target = Math.max(0, Math.min(dur > 0 ? dur : rawTarget, rawTarget))
-    timelineDragRef.current = { left: rect.left, startPos, width }
+    timelineDragRef.current = { left: rect.left, startPos, width, startX: e.clientX, lastX: e.clientX, dur, moved: false, target: startPos } as any
     draggingRef.current = true
-    dragValueRef.current = target
+    dragValueRef.current = startPos
     dragStartRef.current = startPos
     setDragging(true)
     setDragStart(startPos)
-    setDragTime(target)
+    setDragTime(startPos)
     bump()
   }
   const moveTimelineDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-    const d = timelineDragRef.current
+    const d = timelineDragRef.current as any
     if (!d || !draggingRef.current) return
     e.stopPropagation()
     const dur = durationRef.current || (vref.current && isFinite(vref.current.duration) ? vref.current.duration : 0)
     if (dur <= 0) return
-    // The preview position follows the finger across the full width of the seek bar.
-    const rel = Math.max(0, Math.min(1, (e.clientX - d.left) / d.width))
-    const target = rel * dur
-    dragValueRef.current = target
-    setDragTime(target)
+    d.lastX = e.clientX
+    if (!d.moved && Math.abs(e.clientX - d.startX) > 4) d.moved = true
+    if (!d.moved) return
+    // Relative mapping: the grabbed point follows the finger without an initial jump.
+    // Full-bar travel = complete duration, so short moves stay small and controlled.
+    const delta = ((e.clientX - d.startX) / d.width) * dur
+    const target = Math.max(0, Math.min(dur, d.startPos + delta))
+    d.target = target
+    previewDragTime(target)
   }
-  const finishTimelineDrag = (e?: React.PointerEvent<HTMLDivElement>) => {
+  const finishTimelineDrag = (e?: React.PointerEvent<HTMLDivElement>, cancelled = false) => {
     if (e) {
       e.stopPropagation()
       try { (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId) } catch { /* ignore */ }
     }
+    const d = timelineDragRef.current as any
     timelineDragRef.current = null
     if (!draggingRef.current) return
     draggingRef.current = false
     setDragging(false)
-    const target = dragValueRef.current
     const start = dragStartRef.current
-    if (target !== null && start !== null && Math.abs(target - start) >= 0.25) {
-      seekTo(target)
-      const delta = Math.round(target - start)
-      setSeekToast(`Seeked ${delta >= 0 ? '+' : ''}${delta}s to ${formatTime(target)}`)
-      if (seekToastTimer.current !== null) window.clearTimeout(seekToastTimer.current)
-      seekToastTimer.current = window.setTimeout(() => setSeekToast(''), 1600)
+    if (!cancelled && d) {
+      const dur = durationRef.current || (vref.current && isFinite(vref.current.duration) ? vref.current.duration : 0)
+      let target: number | null = null
+      if (d.moved) {
+        target = dragValueRef.current
+      } else if (dur > 0) {
+        // Tap-to-seek: map the tapped place on the bar directly to the time.
+        const x = e && typeof e.clientX === 'number' && e.clientX > 0 ? e.clientX : d.lastX
+        const rel = Math.max(0, Math.min(1, (x - d.left) / d.width))
+        target = rel * dur
+      }
+      if (target !== null && start !== null && Math.abs(target - start) >= 0.25) {
+        seekTo(target)
+        const delta = Math.round(target - start)
+        setSeekToast(`Seeked ${delta >= 0 ? '+' : ''}${delta}s to ${formatTime(target)}`)
+        if (seekToastTimer.current !== null) window.clearTimeout(seekToastTimer.current)
+        seekToastTimer.current = window.setTimeout(() => setSeekToast(''), 1600)
+        dragValueRef.current = target
+        setDragTime(target)
+      } else if (target !== null) {
+        dragValueRef.current = target
+        setDragTime(target)
+      }
     }
     setDragStart(null)
     if (dragClearTimer.current !== null) window.clearTimeout(dragClearTimer.current)
@@ -1385,8 +1475,9 @@ export default function VideoPlayerPage() {
   const handleDoubleTap = (region: Side) => {
     if (lockedRef.current) return
     if (region === 'center') {
+      const wasPlaying = !!vref.current && !vref.current.paused && !vref.current.ended
       togglePlay()
-      flashFeedback('center', vref.current?.paused ? 'Pause' : 'Play')
+      flashFeedback('center', wasPlaying ? 'Pause' : 'Play')
     } else if (region === 'left') {
       seekWithFeedback(-10, 'left')
     } else {
@@ -1418,7 +1509,9 @@ export default function VideoPlayerPage() {
     if (pendingSingleRef.current !== null) window.clearTimeout(pendingSingleRef.current)
     pendingSingleRef.current = window.setTimeout(() => {
       pendingSingleRef.current = null
-      toggleControls()
+      // While paused the controls stay visible; a tap on the video starts playback again.
+      if (!playingRef.current && !lockedRef.current && !panelRef.current) resumeFromTap()
+      else toggleControls()
     }, 300)
   }
 
@@ -1591,7 +1684,75 @@ export default function VideoPlayerPage() {
     setSwipeSeek(null)
     pinchRef.current = null
     pinchingRef.current = false
+    const d = subDragRef.current
+    if (d) {
+      subDragRef.current = null
+      setSubDragging(false)
+    }
   }
+
+  // ---- draggable subtitles: press and hold the text, then drag it up or down ----
+  const clampSubCenter = (y: number, layerH: number, blockH: number) => {
+    if (layerH <= 0) return y
+    const pad = 4
+    const minC = Math.min(layerH / 2, pad + blockH / 2)
+    const maxC = Math.max(layerH / 2, layerH - pad - blockH / 2)
+    const center = Math.max(minC, Math.min(maxC, y * layerH))
+    return Math.max(0, Math.min(1, center / layerH))
+  }
+  const beginSubDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    e.stopPropagation()
+    e.preventDefault()
+    try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId) } catch { /* ignore */ }
+    subDragRef.current = { startY: resolvedSubY, startClientY: e.clientY, moved: false }
+    subYLiveRef.current = resolvedSubY
+    setSubDragging(true)
+    // Keep the controls out of the way while the subtitle is being positioned.
+    clearHide()
+  }
+  const moveSubDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = subDragRef.current
+    if (!d) return
+    e.stopPropagation()
+    e.preventDefault()
+    const layer = subLayerRef.current
+    const block = subBlockRef.current
+    if (!layer || !block) return
+    const layerH = layer.clientHeight
+    if (layerH <= 0) return
+    const dy = e.clientY - d.startClientY
+    if (Math.abs(dy) > 3) d.moved = true
+    const nextY = clampSubCenter(d.startY + dy / layerH, layerH, block.offsetHeight)
+    const rounded = Math.round(nextY * 1000) / 1000
+    subYLiveRef.current = rounded
+    setSubYState(rounded)
+  }
+  const endSubDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = subDragRef.current
+    if (!d) return
+    e.stopPropagation()
+    subDragRef.current = null
+    setSubDragging(false)
+    if (!video || !d.moved) return
+    const y = Math.max(0, Math.min(1, subYLiveRef.current ?? resolvedSubY))
+    setSubYState(y)
+    try { localStorage.setItem('playora-sub-y-' + video.id, String(Math.round(y * 1000) / 1000)) } catch { /* ignore */ }
+    const pos: 'top' | 'center' | 'bottom' = y < 0.33 ? 'top' : y > 0.66 ? 'bottom' : 'center'
+    const curSettings = useStore.getState().settings
+    setSettings({ subtitlePrefs: { ...curSettings.subtitlePrefs, y, position: pos } })
+  }
+
+  // Keep the measured subtitle block height current so the text never leaves the picture.
+  useEffect(() => {
+    const b = subBlockRef.current
+    if (!b) return
+    const update = () => setSubBlockH(h => (Math.abs(h - b.offsetHeight) > 0.5 ? b.offsetHeight : h))
+    update()
+    let ro: ResizeObserver | null = null
+    try { if (typeof ResizeObserver !== 'undefined') { ro = new ResizeObserver(update); ro.observe(b) } } catch { /* ignore */ }
+    return () => { try { ro?.disconnect() } catch { /* ignore */ } }
+  }, [subtitleText, picRect?.width, picRect?.height, sp.fontSize, sp.background, subY, resolvedSubY])
 
   const onSurfaceClick = (e: React.MouseEvent) => {
     if (Date.now() - lastTouchEndRef.current < 700) return
@@ -1743,9 +1904,11 @@ export default function VideoPlayerPage() {
               {(['#ffffff', '#ffe066', '#7df9ff', '#ffb3c1'] as const).map(c => (
                 <button key={c} type="button" onClick={() => setSettings({ subtitlePrefs: { ...sp, color: c } })} aria-label={'Subtitle colour ' + c} title={'Subtitle colour ' + c} style={{ width: 20, height: 20, borderRadius: '50%', background: c, border: (sp.color || '#ffffff') === c ? '2px solid var(--accent)' : '2px solid transparent' }} />
               ))}
-              <button type="button" className={'vp-chip' + (sp.position === 'top' ? ' active' : '')} onClick={() => setSettings({ subtitlePrefs: { ...sp, position: sp.position === 'top' ? 'bottom' : 'top' } })}>Pos: {sp.position}</button>
+              <button type="button" className={'vp-chip' + (sp.position === 'top' ? ' active' : '')} onClick={() => { setSubYState(null); setSettings({ subtitlePrefs: { ...sp, position: sp.position === 'top' ? 'bottom' : 'top', y: null } }) }}>Pos: {sp.position}</button>
               <button type="button" className={'vp-chip' + (sp.background ? ' active' : '')} onClick={() => setSettings({ subtitlePrefs: { ...sp, background: !sp.background } })}>Background</button>
+              <button type="button" className="vp-chip" onClick={() => { setSubYState(null); try { if (video) localStorage.removeItem('playora-sub-y-' + video.id) } catch { /* ignore */ } setSettings({ subtitlePrefs: { ...sp, position: 'bottom', y: null } }); bump() }}>Reset position</button>
             </div>
+            <div className="vp-panel-note">Press and hold the subtitle on the video, then drag it up or down to place it anywhere inside the picture. The position is saved for this video.</div>
             <div className="vp-sub-style">
               <span className="vp-panel-title">Sync</span>
               <button type="button" className="vp-chip" onClick={() => nudgeSubOffset(-0.5)}>-0.5s</button>
@@ -1905,41 +2068,67 @@ export default function VideoPlayerPage() {
 
         {subtitleText && (() => {
           // Subtitles stay inside the actual visible movie picture, also in portrait when a
-          // landscape movie has black space above and below.
+          // landscape movie has black space above and below. Press and hold the text to drag it.
           const el = wrapRef.current
           const rect = picRect || (el ? { left: 0, top: 0, width: el.clientWidth, height: el.clientHeight } : null)
           if (!rect) return null
-          const edge = Math.max(8, Math.min(36, Math.round(rect.height * 0.05)))
-          const posStyle: React.CSSProperties = sp.position === 'top'
-            ? { top: pipActive ? 10 : edge }
-            : sp.position === 'center'
-              ? { top: '50%', transform: 'translateY(-50%)' }
-              : { bottom: pipActive ? 10 : edge }
+          const layerH = Math.max(1, rect.height)
+          const clampedY = clampSubCenter(resolvedSubY, layerH, subBlockH)
           return (
             <div
+              ref={subLayerRef}
               data-subtitle-layer
               style={{ position: 'absolute', left: rect.left, top: rect.top, width: rect.width, height: rect.height, overflow: 'hidden', pointerEvents: 'none', zIndex: 2 }}
             >
-              <div style={{
-                position: 'absolute', left: 0, right: 0, textAlign: 'center', ...posStyle,
-                color: sp.color || '#ffffff', fontSize: pipActive ? Math.max(12, Math.round(sp.fontSize * 0.6)) : sp.fontSize,
-                fontWeight: 600, lineHeight: 1.35, whiteSpace: 'pre-line',
-                textShadow: '0 2px 4px #000, 0 0 2px #000, 0 0 6px rgba(0,0,0,.9)',
-                padding: sp.background ? '4px 10px' : '0 10px', background: sp.background ? 'rgba(0,0,0,.68)' : undefined,
-                margin: sp.background ? '0 8px' : undefined, borderRadius: 6,
-              }}>
+              <div
+                ref={subBlockRef}
+                data-subtitle-block=""
+                data-player-ui=""
+                role="slider"
+                aria-label="Subtitle position"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(clampedY * 100)}
+                title="Press and hold, then drag up or down to move the subtitle"
+                onPointerDown={beginSubDrag}
+                onPointerMove={moveSubDrag}
+                onPointerUp={endSubDrag}
+                onPointerCancel={endSubDrag}
+                style={{
+                  position: 'absolute', left: '50%', top: (clampedY * 100).toFixed(2) + '%', transform: 'translate(-50%, -50%)',
+                  width: 'max-content', maxWidth: 'calc(100% - 16px)', textAlign: 'center',
+                  color: sp.color || '#ffffff', fontSize: pipActive ? Math.max(12, Math.round(sp.fontSize * 0.6)) : sp.fontSize,
+                  fontWeight: 600, lineHeight: 1.35, whiteSpace: 'pre-line',
+                  textShadow: '0 2px 4px #000, 0 0 2px #000, 0 0 6px rgba(0,0,0,.9)',
+                  padding: sp.background || subDragging ? '4px 10px' : '0 10px',
+                  background: sp.background || subDragging ? 'rgba(0,0,0,.68)' : undefined,
+                  borderRadius: 6, pointerEvents: 'auto', touchAction: 'none', userSelect: 'none', cursor: 'grab',
+                  outline: subDragging ? '2px solid var(--accent)' : undefined, outlineOffset: 2,
+                }}
+              >
                 {subtitleText}
+                {subDragging && <span className="vp-sub-drag-hint" aria-hidden="true">Drag up or down</span>}
               </div>
             </div>
           )
         })()}
 
-        {/* +10s / -10s feedback and centre play/pause feedback */}
-        {seekFeedback && (
-          <div key={seekFeedback.id} className={'vp-seek-feedback ' + seekFeedback.side} aria-live="polite">
-            {seekFeedback.side === 'center'
-              ? (seekFeedback.text === 'Play' ? <Play size={40} fill="#fff" /> : <Pause size={40} fill="#fff" />)
-              : seekFeedback.text}
+        {/* Double-tap skip indicator: translucent side overlay with icon, skip amount and time */}
+        {skipInd && (
+          <div key={skipInd.side} className={'vp-skip-ind ' + skipInd.side} data-player-ui aria-live="polite">
+            <span key={skipInd.id} className="vp-skip-ring" aria-hidden="true" />
+            <span className="vp-skip-circle">
+              {skipInd.side === 'right' ? <FastForward size={26} fill="currentColor" /> : <Rewind size={26} fill="currentColor" />}
+            </span>
+            <span className="vp-skip-amount">{skipInd.total >= 0 ? '+' : '\u2212'}{Math.abs(skipInd.total)} s</span>
+            <span className="vp-skip-time">{formatTime(skipInd.target)}</span>
+          </div>
+        )}
+
+        {/* Centre double-tap play/pause feedback */}
+        {seekFeedback && seekFeedback.side === 'center' && (
+          <div key={seekFeedback.id} className="vp-seek-feedback center" aria-live="polite">
+            {seekFeedback.text === 'Play' ? <Play size={40} fill="#fff" /> : <Pause size={40} fill="#fff" />}
           </div>
         )}
         {holdSpeed && <div className="vp-hold-badge" data-player-ui><FastForward size={16} /> 2x speed · release to restore</div>}
@@ -2029,7 +2218,17 @@ export default function VideoPlayerPage() {
               </div>
               {/* Compact shortcuts: core controls plus the arrow that expands the rest */}
               <div className="vp-tools" role="toolbar" aria-label="Video shortcuts">
-                <ToolBtn icon={RotateCw} label="Rotate" active={orientationLock !== 'auto'} badge={landscape ? 'L' : 'P'} title={landscape ? 'Rotate to portrait' : 'Rotate to landscape'} onClick={() => { void toggleOrientation() }} />
+                <ToolBtn
+                  icon={RotateCw}
+                  label={orientationLock === 'auto' ? 'Rotate' : 'Unlock'}
+                  active={orientationLock !== 'auto'}
+                  lock={orientationLock !== 'auto'}
+                  badge={orientationLock === 'auto' ? (landscape ? 'L' : 'P') : (orientationLock === 'landscape' ? 'L' : 'P')}
+                  title={orientationLock === 'auto'
+                    ? `Lock ${landscape ? 'landscape' : 'portrait'} orientation now (currently ${landscape ? 'landscape' : 'portrait'})`
+                    : `Rotation locked (${orientationLock}) — tap to unlock and follow the phone`}
+                  onClick={() => { void toggleOrientation() }}
+                />
                 <ToolBtn icon={muted ? VolumeX : Volume2} label="Mute" active={muted} onClick={() => { toggleMute(); bump() }} />
                 <ToolBtn icon={Headphones} label="Background Play" active={bgPlay} onClick={() => { toggleBgPlay() }} />
                 <ToolBtn icon={Gauge} label="Playback Speed" onClick={() => openPanel('speed')} badge={speed !== 1 ? speed + 'x' : undefined} />
@@ -2094,7 +2293,7 @@ export default function VideoPlayerPage() {
                     onPointerDown={beginTimelineDrag}
                     onPointerMove={moveTimelineDrag}
                     onPointerUp={(e) => finishTimelineDrag(e)}
-                    onPointerCancel={(e) => finishTimelineDrag(e)}
+                    onPointerCancel={(e) => finishTimelineDrag(e, true)}
                     onKeyDown={(e) => {
                       if (e.key === 'ArrowRight') { e.preventDefault(); nudgeTimeline(5) }
                       else if (e.key === 'ArrowLeft') { e.preventDefault(); nudgeTimeline(-5) }
@@ -2204,7 +2403,7 @@ export default function VideoPlayerPage() {
                 {mode === 'auto' ? 'Auto Rotate' : mode === 'portrait' ? 'Portrait Lock' : 'Landscape Lock'}
               </button>
             ))}
-            <span style={{ fontSize: 11, color: 'var(--fg-muted)', width: '100%' }}>Auto Rotate follows the phone in both landscape directions and keeps the video playing. Lock stops rotation.</span>
+            <span style={{ fontSize: 11, color: 'var(--fg-muted)', width: '100%' }}>Tap Rotate to lock the orientation that is active now. Tap Unlock to follow the phone again in both landscape directions. Rotation never restarts the video.</span>
           </div>
           <div className="row" style={{ marginBottom: 10 }}>
             <label style={{ fontSize: 13 }}>Speed</label>
@@ -2246,8 +2445,11 @@ export default function VideoPlayerPage() {
           </div>
           <div className="row" style={{ gap: 6, marginBottom: 6, flexWrap: 'wrap' }}>
             {(['bottom', 'center', 'top'] as const).map(p => (
-              <button key={p} className={'chip' + (sp.position === p ? ' active' : '')} onClick={() => setSettings({ subtitlePrefs: { ...sp, position: p } })}>Subtitles: {p}</button>
+              <button key={p} className={'chip' + (sp.position === p && subY === null && sp.y == null ? ' active' : '')} onClick={() => { setSubYState(null); setSettings({ subtitlePrefs: { ...sp, position: p, y: null } }) }}>Subtitles: {p}</button>
             ))}
+            {subY !== null && (
+              <button className="chip" onClick={() => { setSubYState(null); try { localStorage.removeItem('playora-sub-y-' + video.id) } catch { /* ignore */ } setSettings({ subtitlePrefs: { ...sp, y: null } }) }}>Reset subtitle position</button>
+            )}
             <button className={'chip' + (sp.background ? ' active' : '')} onClick={() => setSettings({ subtitlePrefs: { ...sp, background: !sp.background } })}>Text background</button>
             <label style={{ fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}>Colour <input type="color" value={sp.color || '#ffffff'} onChange={e => setSettings({ subtitlePrefs: { ...sp, color: e.target.value } })} aria-label="Subtitle colour" /></label>
           </div>
@@ -2314,7 +2516,7 @@ export default function VideoPlayerPage() {
 
           {castNote && <div style={{ fontSize: 12, color: 'var(--accent)', marginBottom: 8 }}>{castNote}</div>}
           <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
-            Single tap shows or hides the controls; they hide after 4 seconds while playing and stay visible while paused. Drag the timeline for fine seeking (small finger moves change only a few seconds; a full-width drag moves 12% of the video). Swipe left or right on the video to seek continuously. Swipe up or down on the left side for brightness and on the right side for volume. Double-tap the centre to play or pause. Double-tap the left or right side to skip 10 seconds. Press and hold for 2x speed; release to restore. Press Home while a video plays to continue in Picture-in-Picture.
+            Single tap shows or hides the controls. While playing, the controls and the Android status bar hide together after 4 seconds. While paused, the controls and the status bar stay visible; tap the video or press Play to resume. Tap the timeline to jump there, or drag it for precise seeking (a full-width drag moves through the whole video). Swipe left or right on the video to seek continuously. Swipe up or down on the left side for brightness and on the right side for volume. Double-tap the centre to play or pause. Double-tap the left or right side to skip 10 seconds; repeated double taps add up. Press and hold the subtitle text and drag it up or down to move it inside the picture. Press and hold for 2x speed; release to restore. Press Home while a video plays to continue in Picture-in-Picture.
             {nextEp ? ' When this episode ends, the next episode starts automatically after a short countdown.' : ''}
           </div>
         </div>

@@ -264,7 +264,10 @@ export interface AppSettings {
   videoColour: { brightness: number; contrast: number; saturation: number; hue: number; sharpness: number; warmth: number }
   /** Extra Web Audio gain above 100% volume. 0 = normal, 1 = 200% (double gain). */
   volumeBoost: number
-  subtitlePrefs: { fontSize: number; position: 'bottom' | 'top' | 'center'; background: boolean; color: string }
+  /** y = saved vertical position of the subtitle centre inside the video picture (0 = top, 1 = bottom). */
+  subtitlePrefs: { fontSize: number; position: 'bottom' | 'top' | 'center'; background: boolean; color: string; y?: number | null }
+  /** Pause music when a video starts playing (audio focus). */
+  pauseMusicOnVideo: boolean
   videoAudioOffsetMs: number
   /** Legacy field, cleared on load. The OpenSubtitles API key lives only on the PLAYORA subtitle server. */
   opensubtitlesApiKey: string

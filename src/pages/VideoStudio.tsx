@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { useStore } from '../store'
 import { Camera, Scissors, Palette, Film } from 'lucide-react'
 
 export default function VideoStudio() {
@@ -11,7 +12,9 @@ export default function VideoStudio() {
   const [saturation, setSaturation] = useState(1)
   const [hue, setHue] = useState(0)
   const [cinema, setCinema] = useState(false)
-  const [subPos, setSubPos] = useState<'bottom'|'top'|'center'>('bottom')
+  const settings = useStore(s => s.settings)
+  const setSettings = useStore(s => s.setSettings)
+  const subPos = settings.subtitlePrefs.position
   const [screenshots, setScreenshots] = useState<string[]>([])
   const [trimStart, setTrimStart] = useState(0)
   const [trimEnd, setTrimEnd] = useState(0)
@@ -120,10 +123,10 @@ export default function VideoStudio() {
         <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
           <button className={'chip' + (cinema ? ' active' : '')} onClick={() => setCinema(c => !c)}><Film size={14} /> Cinema mode</button>
           {(['bottom','top','center'] as const).map(p => (
-            <button key={p} className={'chip' + (subPos === p ? ' active' : '')} onClick={() => setSubPos(p)}>Subtitle: {p}</button>
+            <button key={p} className={'chip' + (subPos === p ? ' active' : '')} onClick={() => setSettings({ subtitlePrefs: { ...settings.subtitlePrefs, position: p, y: null } })}>Subtitle: {p}</button>
           ))}
         </div>
-        <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Subtitle overlay position applies in the player page integration.</div>
+        <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>This subtitle position is saved in Settings and used by the video player. Inside the player you can also drag the subtitle to any height.</div>
       </div>
 
       <div className="card" style={{ marginBottom: 16 }}>

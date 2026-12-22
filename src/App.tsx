@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Routes, Route, useNavigate, useLocation, Navigate } from 'react-router-dom'
 import { useStore } from './store'
 import BottomNav from './components/BottomNav'
@@ -60,7 +60,29 @@ import { hasNative, nativeSetImmersive, nativeSetOrientation } from './utils/nat
 export default function App() {
   const settings = useStore(s => s.settings)
   const [fullPlayerTab, setFullPlayerTab] = useState<PlayerTab | null>(null)
+  const [unlocked, setUnlocked] = useState(false)
   const location = useLocation()
+  const lockActive = !!settings.appLock && /^\d{4,6}$/.test(settings.appLockPin || '') && !unlocked
+
+  // Smart Home remote control: another PLAYORA tab/window sends play, pause, next, prev, volume.
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return
+    let ch: BroadcastChannel | null = null
+    try {
+      ch = new BroadcastChannel('playora-room')
+      ch.onmessage = (e) => {
+        const cmd = String(e.data || '')
+        const st = useStore.getState()
+        if (cmd === 'play') st.setIsPlaying(true)
+        else if (cmd === 'pause') st.setIsPlaying(false)
+        else if (cmd === 'next') st.next()
+        else if (cmd === 'prev') st.prev()
+        else if (cmd === 'vol+') st.setSettings({ volume: Math.min(1, Math.round((st.settings.volume + 0.05) * 100) / 100) })
+        else if (cmd === 'vol-') st.setSettings({ volume: Math.max(0, Math.round((st.settings.volume - 0.05) * 100) / 100) })
+      }
+    } catch { /* ignore */ }
+    return () => { try { ch?.close() } catch { /* ignore */ } }
+  }, [])
 
   // Outside the video player: show the Android system bars and keep the app in portrait.
   // The player turns immersive mode on and restores these when it closes.
@@ -138,6 +160,8 @@ export default function App() {
     </>
   )
 
+  if (lockActive) return <AppLock pin={settings.appLockPin} onUnlock={() => setUnlocked(true)} />
+
   return (
     <div className="app-shell">
       <Routes>
@@ -172,6 +196,41 @@ export default function App() {
             {fullPlayerTab && <AudioPlayerFull initialTab={fullPlayerTab} onClose={() => setFullPlayerTab(null)} />}</>
         } />
       </Routes>
+    </div>
+  )
+}
+
+function AppLock({ pin, onUnlock }: { pin: string; onUnlock: () => void }) {
+  const [value, setValue] = useState('')
+  const [error, setError] = useState('')
+  const inputRef = useRef<HTMLInputElement>(null)
+  useEffect(() => { inputRef.current?.focus() }, [])
+  const tryUnlock = () => {
+    if (value === pin) { onUnlock(); return }
+    setError('Wrong PIN. Try again.')
+    setValue('')
+  }
+  return (
+    <div style={{ minHeight: '100dvh', display: 'grid', placeItems: 'center', padding: 20 }}>
+      <div className="card" style={{ width: 'min(360px, 100%)', textAlign: 'center', padding: 24 }}>
+        <div className="logo" style={{ justifyContent: 'center', marginBottom: 6 }}><span>PLAYORA</span></div>
+        <div style={{ fontSize: 13, color: 'var(--fg-muted)', marginBottom: 14 }}>App lock is on. Enter your PIN to continue.</div>
+        <input
+          ref={inputRef}
+          className="input"
+          type="password"
+          inputMode="numeric"
+          maxLength={6}
+          value={value}
+          placeholder="PIN"
+          aria-label="App lock PIN"
+          onChange={e => { setValue(e.target.value.replace(/\D/g, '').slice(0, 6)); setError('') }}
+          onKeyDown={e => { if (e.key === 'Enter') tryUnlock() }}
+          style={{ textAlign: 'center', letterSpacing: 6, marginBottom: 10 }}
+        />
+        {error && <div style={{ fontSize: 12, color: 'var(--danger)', marginBottom: 8 }} role="alert">{error}</div>}
+        <button type="button" className="btn btn-primary" style={{ width: '100%', justifyContent: 'center' }} onClick={tryUnlock} disabled={value.length < 4}>Unlock</button>
+      </div>
     </div>
   )
 }

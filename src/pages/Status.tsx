@@ -31,7 +31,7 @@ const items: { name: string; status: 'Implemented' | 'Partial' | 'Requires nativ
   { name: 'Automatic device media library sync', status: 'Implemented', note: 'Scan once after install, silent sync when MediaStore reports a change, quiet refresh on foreground and at most every 15 minutes while open. Deleted files are removed from the saved library.' },
   { name: 'Android MediaStore + Storage Access Framework (SAF)', status: 'Implemented', note: 'The Android app scans MediaStore automatically with the Photos and videos / Music permissions and supports SAF folder selection in Settings → Device storage & files.' },
   { name: 'iOS document picker / Photos media library', status: 'Requires native', note: 'Bridge function PlayoraNative.pickIosDocuments / queryMediaStore is defined. Needs an iOS shell (UIDocumentPicker / PhotoKit). Not built here' },
-  { name: 'Home-screen widgets (music compact/expanded and video)', status: 'Implemented', note: 'Android AppWidgets for music (artwork, title, play/pause/next/previous, progress) and for video/Continue Watching. The player sends state through PlayoraNative.updateWidget.' },
+  { name: 'Home-screen widgets (music compact/expanded and video)', status: 'Implemented', note: 'Android AppWidgets for music (artwork, title, play/pause/next/previous, progress) and for the current video. The player sends state through PlayoraNative.updateWidget.' },
 
   // ---- expansion 3.0: B. Music ----
   { name: 'Multiple playback queues, queue saving, load and restore position', status: 'Implemented', note: 'Save from the full player Queue tab or the Playlists page; queues persist offline' },
