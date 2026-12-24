@@ -85,6 +85,8 @@ export interface PlayoraNativeBridge {
   /** Android: system music volume, 0..1. */
   getVolume?: () => Promise<number> | number
   setVolume?: (value: number) => void
+  /** Android: current screen brightness 0..1 (player value or phone system brightness). */
+  getScreenBrightness?: () => Promise<number> | number
   /** Android: screen brightness 0..1, or -1 for the system default. */
   setScreenBrightness?: (value: number) => void
   /** Android: 'auto' follows phone rotation, 'landscape' / 'portrait' lock, 'default' returns to portrait. */
@@ -93,6 +95,8 @@ export interface PlayoraNativeBridge {
   setImmersive?: (enabled: boolean) => void
   /** Android: keep the status bar visible with a transparent background and draw the video behind it. */
   setVideoEdgeToEdge?: (enabled: boolean) => void
+  /** Android: true shows the transparent status bar over the video (controls visible), false hides it. */
+  setVideoStatusBarVisible?: (visible: boolean) => void
   /** Android: cached thumbnail data URL for a content URI (null when nothing is cached yet). */
   getCachedThumbnail?: (uri: string) => string | null
   /** Android: remove the cached thumbnail for a changed video file. */
@@ -464,10 +468,12 @@ export const nativeScanNetwork = async (type: 'dlna' | 'upnp' | 'smb' | 'ftp' | 
 }
 export const nativeGetVolume = () => call<number>('getVolume')
 export const nativeSetVolume = (value: number) => call<void>('setVolume', value)
+export const nativeGetScreenBrightness = () => call<number>('getScreenBrightness')
 export const nativeSetScreenBrightness = (value: number) => call<void>('setScreenBrightness', value)
 export const nativeSetOrientation = (mode: 'auto' | 'landscape' | 'portrait' | 'default') => call<void>('setOrientation', mode)
 export const nativeSetImmersive = (enabled: boolean) => call<void>('setImmersive', enabled)
 export const nativeSetVideoEdgeToEdge = (enabled: boolean) => call<void>('setVideoEdgeToEdge', enabled)
+export const nativeSetVideoStatusBarVisible = (visible: boolean) => call<void>('setVideoStatusBarVisible', visible)
 
 /** Synchronous cached thumbnail lookup (no generation). Returns null in the browser or when not cached. */
 export function nativeGetCachedThumbnail(uri: string): string | null {

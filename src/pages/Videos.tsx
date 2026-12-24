@@ -14,7 +14,14 @@ import type { VideoCategory, VideoItem } from '../types'
 import {
   Play, Heart, Trash2, Upload, Search, FolderOpen, ArrowLeft,
   CheckCircle2, Circle, Clock, ListVideo, Tv, Layers, Film, Clapperboard, ShieldCheck,
+  LayoutGrid, List,
 } from 'lucide-react'
+
+const VIDEO_LAYOUT_KEY = 'playora-video-layout'
+type LayoutMode = 'grid' | 'list'
+function readLayout(): LayoutMode {
+  try { return localStorage.getItem(VIDEO_LAYOUT_KEY) === 'list' ? 'list' : 'grid' } catch { return 'grid' }
+}
 
 const VIEWS = [
   { id: 'all', label: 'All Videos' },
@@ -78,6 +85,11 @@ export default function Videos() {
   const [toast, setToast] = useState('')
   const [seriesMenu, setSeriesMenu] = useState<string | null>(null)
   const [epMenu, setEpMenu] = useState<VideoItem | null>(null)
+  const [layout, setLayoutState] = useState<LayoutMode>(() => readLayout())
+  const setLayout = (next: LayoutMode) => {
+    setLayoutState(next)
+    try { localStorage.setItem(VIDEO_LAYOUT_KEY, next) } catch { /* ignore */ }
+  }
   const holdTimer = useRef<number | null>(null)
   const holdFired = useRef(false)
   useEffect(() => { setVisibleLimit(60) }, [view, drill, q, formatF, statusF, sort])
@@ -225,6 +237,12 @@ export default function Videos() {
         {VIEWS.filter(v => !CATEGORY_VIEWS.some(c => c.id === v.id)).map(v => (
           <button key={v.id} className={'chip' + (view === v.id ? ' active' : '')} onClick={() => setView(v.id)}>{v.label}</button>
         ))}
+        {view !== 'folders' && view !== 'collections' && (
+          <div className="row" style={{ gap: 4, marginLeft: 'auto' }} role="group" aria-label="Video layout">
+            <button type="button" className={'chip' + (layout === 'grid' ? ' active' : '')} onClick={() => setLayout('grid')} aria-label="Grid layout" aria-pressed={layout === 'grid'} title="Grid layout"><LayoutGrid size={14} style={{ verticalAlign: 'middle' }} /> Grid</button>
+            <button type="button" className={'chip' + (layout === 'list' ? ' active' : '')} onClick={() => setLayout('list')} aria-label="List layout" aria-pressed={layout === 'list'} title="List layout"><List size={14} style={{ verticalAlign: 'middle' }} /> List</button>
+          </div>
+        )}
       </div>
 
       {showFilters && (
@@ -303,16 +321,37 @@ export default function Videos() {
           ) : (
             <>
             <div style={{ fontSize: 11.5, color: 'var(--fg-muted)', marginBottom: 10 }}>Press and hold a series for actions: Share, Add to Playlist, Add to Favourites, Rename, Properties and Delete.</div>
-            <div className="grid">
+            <div className={layout === 'list' ? 'vp-list' : 'grid'}>
               {series.map(g => {
                 const total = g.videos.length
                 const pct = total ? Math.round((g.watchedCount / total) * 100) : 0
+                const onOpen = () => { if (holdFired.current) { holdFired.current = false; cancelHold(); return } setDrill(g.name) }
+                const onDown = (e: React.PointerEvent) => { if (e.pointerType === 'mouse' && e.button !== 0) return; startHold(() => setSeriesMenu(g.name)) }
+                const onCtx = (e: React.MouseEvent) => { e.preventDefault(); cancelHold(); setSeriesMenu(g.name) }
+                if (layout === 'list') {
+                  return (
+                    <div key={g.name} className="list-row"
+                      onClick={onOpen} onPointerDown={onDown} onPointerUp={cancelHold} onPointerLeave={cancelHold} onPointerCancel={cancelHold} onPointerMove={cancelHold}
+                      onContextMenu={onCtx} title="Tap to open. Press and hold for actions." style={{ cursor: 'pointer' }}>
+                      <div className="thumb" style={{ width: 88, height: 50, position: 'relative' }}>
+                        <VideoThumb video={g.videos.find(v => v.thumbnail) || g.videos[0]} size={18} />
+                        <span style={{ position: 'absolute', right: 3, top: 3, background: 'rgba(0,0,0,.72)', color: '#fff', fontSize: 9, padding: '1px 5px', borderRadius: 999 }}>{g.seasons.length}S</span>
+                        <span className="vp-card-progress"><span style={{ width: pct + '%' }} /></span>
+                      </div>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, fontSize: 14, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{g.name}</div>
+                        <div style={{ fontSize: 12, color: 'var(--fg-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {g.seasons.length} season{g.seasons.length === 1 ? '' : 's'} · {g.watchedCount} of {total} watched{g.next ? ' · Next: ' + episodeLabel(g.next) : ''}
+                        </div>
+                      </div>
+                      <Play size={16} color="var(--fg-muted)" />
+                    </div>
+                  )
+                }
                 return (
                   <div key={g.name} className="card media-card"
-                    onClick={() => { if (holdFired.current) { holdFired.current = false; cancelHold(); return } setDrill(g.name) }}
-                    onPointerDown={(e) => { if (e.pointerType === 'mouse' && e.button !== 0) return; startHold(() => setSeriesMenu(g.name)) }}
-                    onPointerUp={cancelHold} onPointerLeave={cancelHold} onPointerCancel={cancelHold} onPointerMove={cancelHold}
-                    onContextMenu={(e) => { e.preventDefault(); cancelHold(); setSeriesMenu(g.name) }}
+                    onClick={onOpen} onPointerDown={onDown} onPointerUp={cancelHold} onPointerLeave={cancelHold} onPointerCancel={cancelHold} onPointerMove={cancelHold}
+                    onContextMenu={onCtx}
                     title="Tap to open. Press and hold for actions.">
                     <div className="media-thumb" style={{ aspectRatio: '16/9', position: 'relative' }}>
                       <VideoThumb video={g.videos.find(v => v.thumbnail) || g.videos[0]} size={30} />
@@ -403,15 +442,50 @@ export default function Videos() {
                 <div style={{ fontWeight: 700, fontSize: 14 }}>Season {s.season}</div>
                 <span style={{ fontSize: 11, color: 'var(--fg-muted)' }}>{s.videos.length} episode{s.videos.length === 1 ? '' : 's'}</span>
               </div>
+              <div className={layout === 'grid' ? 'grid' : ''}>
               {s.videos.map(v => {
                 const next = nextEpisode(videos, v)
                 const info = seriesInfoOf(v)
+                const epTitle = (info ? `S${String(info.season).padStart(2, '0')}E${String(info.episode).padStart(2, '0')}` : '') + (info?.episodeTitle ? ' · ' + info.episodeTitle : (!info ? episodeLabel(v) : ''))
+                const open = () => { if (holdFired.current) { holdFired.current = false; cancelHold(); return } openVideo(v, s.videos) }
+                const down = (e: React.PointerEvent) => { if ((e.target as HTMLElement).closest?.('button')) return; if (e.pointerType === 'mouse' && e.button !== 0) return; startHold(() => setEpMenu(v)) }
+                const ctx = (e: React.MouseEvent) => { e.preventDefault(); cancelHold(); setEpMenu(v) }
+                if (layout === 'grid') {
+                  return (
+                    <div key={v.id} className="card media-card"
+                      onClick={open} onPointerDown={down} onPointerUp={cancelHold} onPointerLeave={cancelHold} onPointerCancel={cancelHold} onPointerMove={cancelHold}
+                      onContextMenu={ctx} style={{ cursor: 'pointer' }} title="Tap to play. Press and hold for actions.">
+                      <div className="media-thumb vp-card-thumb" style={{ aspectRatio: '16/9', position: 'relative' }}>
+                        <VideoThumb video={v} size={26} />
+                        <div className="play-overlay"><Play size={28} color="white" /></div>
+                        {v.duration > 0 && (
+                          <span style={{ position: 'absolute', right: 6, bottom: 8, background: 'rgba(0,0,0,.78)', color: '#fff', fontSize: 11, padding: '1px 6px', borderRadius: 6 }}>{formatTime(v.duration)}</span>
+                        )}
+                        {v.watched && (
+                          <span style={{ position: 'absolute', left: 6, top: 6, background: 'var(--accent)', color: 'var(--accent-ink)', fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 6 }}>Watched</span>
+                        )}
+                        {v.position > 2 && !v.watched && v.duration > 0 && (
+                          <span className="vp-card-progress"><span style={{ width: Math.min(100, (v.position / v.duration) * 100) + '%' }} /></span>
+                        )}
+                      </div>
+                      <div className="media-info">
+                        <div className="media-title" title={epTitle}>{epTitle || v.name}</div>
+                        <div className="media-sub">{v.name}</div>
+                        <div className="row" style={{ gap: 2, marginTop: 4 }}>
+                          <button className="btn-icon" onClick={e => { e.stopPropagation(); toggleWatched(v.id) }} title={v.watched ? 'Mark as not watched' : 'Mark as watched'} aria-label="Toggle watched" style={{ color: v.watched ? 'var(--success)' : 'inherit' }}>
+                            {v.watched ? <CheckCircle2 size={15} /> : <Circle size={15} />}
+                          </button>
+                          {next && <button className="btn-icon" title="Play next episode" aria-label="Play next episode" onClick={e => { e.stopPropagation(); openVideo(next, activeSeries.videos) }}><ListVideo size={15} /></button>}
+                          <span style={{ marginLeft: 'auto' }}><VideoActionsMenu video={v} onToast={setToast} /></span>
+                        </div>
+                      </div>
+                    </div>
+                  )
+                }
                 return (
                   <div key={v.id} className="list-row"
-                    onClick={() => { if (holdFired.current) { holdFired.current = false; cancelHold(); return } openVideo(v, s.videos) }}
-                    onPointerDown={(e) => { if ((e.target as HTMLElement).closest?.('button')) return; if (e.pointerType === 'mouse' && e.button !== 0) return; startHold(() => setEpMenu(v)) }}
-                    onPointerUp={cancelHold} onPointerLeave={cancelHold} onPointerCancel={cancelHold} onPointerMove={cancelHold}
-                    onContextMenu={(e) => { e.preventDefault(); cancelHold(); setEpMenu(v) }}
+                    onClick={open} onPointerDown={down} onPointerUp={cancelHold} onPointerLeave={cancelHold} onPointerCancel={cancelHold} onPointerMove={cancelHold}
+                    onContextMenu={ctx}
                     style={{ cursor: 'pointer', borderColor: v.watched ? 'transparent' : undefined, touchAction: 'pan-y' }} title="Tap to play. Press and hold for actions.">
                     <div className="thumb" style={{ width: 88, height: 50, position: 'relative', flexShrink: 0 }}>
                       <VideoThumb video={v} size={18} />
@@ -438,6 +512,7 @@ export default function Videos() {
                   </div>
                 )
               })}
+              </div>
             </div>
           ))}
         </div>
@@ -460,10 +535,49 @@ export default function Videos() {
       ) : (
         <>
         {toast && <div className="card" style={{ padding: 10, marginBottom: 12, fontSize: 13, color: 'var(--accent)' }} role="status">{toast}</div>}
-        <div className="grid">
+        <div className={layout === 'list' ? 'vp-list' : 'grid'}>
           {filtered.slice(0, visibleLimit).map(v => {
             const cat = videoCategoryOf(v)
             const info = seriesInfoOf(v)
+            const sub = [v.duration > 0 ? formatTime(v.duration) : null, v.width && v.height ? `${v.width}×${v.height}` : null, v.format ? v.format.toUpperCase() : null].filter(Boolean).join(' • ') || 'Video'
+            const state = v.watched ? 'Completed' : v.position > 2 ? `Resume at ${formatTime(v.position)}` + (v.duration > 0 ? ' · ' + Math.round((v.position / v.duration) * 100) + '% watched' : '') : v.lastWatchedAt ? 'Last watched: not started' : 'Not started'
+            if (layout === 'list') {
+              return (
+                <div key={v.id} className="list-row" onClick={() => openVideo(v, filtered)} style={{ cursor: 'pointer', touchAction: 'pan-y' }}>
+                  <div className="thumb" style={{ width: 96, height: 54, position: 'relative', flexShrink: 0 }}>
+                    <VideoThumb video={v} size={18} />
+                    {v.duration > 0 && (
+                      <span style={{ position: 'absolute', right: 3, bottom: 3, background: 'rgba(0,0,0,.75)', color: '#fff', fontSize: 9.5, padding: '1px 4px', borderRadius: 4 }}>{formatTime(v.duration)}</span>
+                    )}
+                    {v.isPrivate && <span className="private-badge"><ShieldCheck size={10} /> Private</span>}
+                    <span className="vp-card-progress"><span style={{ width: (v.watched ? 100 : v.duration > 0 ? Math.min(100, (v.position / v.duration) * 100) : 0) + '%' }} /></span>
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div title={v.name} style={{ fontWeight: 600, fontSize: 14, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{v.name}</div>
+                    <div style={{ fontSize: 12, color: 'var(--fg-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{sub}</div>
+                    <div style={{ fontSize: 11, color: 'var(--fg-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{state}</div>
+                    <span className="cat-badge" style={{ marginTop: 3 }}>{CATEGORY_LABEL[cat]}</span>
+                  </div>
+                  <div className="row" style={{ gap: 0, flexShrink: 0 }}>
+                    <button className="btn-icon" onClick={e => { e.stopPropagation(); toggleFav(v.id) }} style={{ color: v.favorite ? 'var(--danger)' : 'inherit' }} aria-label="Favourite" title="Favourite">
+                      <Heart size={15} fill={v.favorite ? 'currentColor' : 'none'} />
+                    </button>
+                    <button className="btn-icon" onClick={e => { e.stopPropagation(); inWatchlist(v.id) ? removeFromWatchlist(v.id) : addToWatchlist(v.id) }} style={{ color: inWatchlist(v.id) ? 'var(--accent)' : 'inherit' }} aria-label="Watchlist" title={inWatchlist(v.id) ? 'Remove from watchlist' : 'Add to watchlist'}>
+                      <Clock size={15} fill={inWatchlist(v.id) ? 'currentColor' : 'none'} />
+                    </button>
+                    <button className="btn-icon" onClick={e => { e.stopPropagation(); toggleWatched(v.id) }} style={{ color: v.watched ? 'var(--success)' : 'inherit' }} aria-label="Toggle watched" title={v.watched ? 'Mark as not watched' : 'Mark as watched'}>
+                      {v.watched ? <CheckCircle2 size={15} /> : <Circle size={15} />}
+                    </button>
+                    {v.source !== 'device' && (
+                      <button className="btn-icon" onClick={e => { e.stopPropagation(); removeVideo(v.id) }} aria-label="Remove from library" title="Remove from library">
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                    <VideoActionsMenu video={v} onToast={setToast} />
+                  </div>
+                </div>
+              )
+            }
             return (
               <div key={v.id} className="card media-card" onClick={() => openVideo(v, filtered)} style={{ cursor: 'pointer' }}>
                 <div className="media-thumb vp-card-thumb" style={{ aspectRatio: '16/9', position: 'relative' }}>

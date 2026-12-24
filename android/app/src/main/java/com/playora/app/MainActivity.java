@@ -134,6 +134,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean pipEnabled = false;
     private boolean immersiveMode = false;
     private boolean edgeToEdgeVideo = false;
+    private boolean videoStatusBarVisible = true;
 
     // Thumbnail cache: small data URLs in memory and on disk. A cached thumbnail shows at once
     // and is never rebuilt while it stays valid.
@@ -1669,6 +1670,19 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
+        /** Current screen brightness 0..1: the player's own value, or the phone's system brightness. */
+        @JavascriptInterface
+        public float getScreenBrightness() {
+            try {
+                WindowManager.LayoutParams lp = getWindow().getAttributes();
+                if (lp.screenBrightness >= 0) return Math.max(0.01f, Math.min(1f, lp.screenBrightness));
+                int b = Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 128);
+                return Math.max(0.01f, Math.min(1f, b / 255f));
+            } catch (Throwable t) {
+                return 1f;
+            }
+        }
+
         /** Screen brightness 0..1, or -1 to return to the system brightness. */
         @JavascriptInterface
         public void setScreenBrightness(final float value) {
@@ -1717,6 +1731,15 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void setVideoEdgeToEdge(final boolean enabled) {
             applyVideoEdgeToEdge(enabled);
+        }
+
+        /**
+         * Status bar during video playback: true shows the transparent status bar over the video
+         * (when the player controls are visible); false hides it completely (controls hidden).
+         */
+        @JavascriptInterface
+        public void setVideoStatusBarVisible(final boolean visible) {
+            applyVideoStatusBarVisible(visible);
         }
 
         /** Cached thumbnail data URL only (no generation). Returns null when nothing is cached. */
@@ -2673,6 +2696,7 @@ public class MainActivity extends AppCompatActivity {
             try {
                 immersiveMode = on;
                 if (on) edgeToEdgeVideo = false;
+                if (on) videoStatusBarVisible = true;
                 Window window = getWindow();
                 WindowCompat.setDecorFitsSystemWindows(window, !on);
                 WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, window.getDecorView());
@@ -2713,6 +2737,7 @@ public class MainActivity extends AppCompatActivity {
         runOnUiThread(() -> {
             try {
                 edgeToEdgeVideo = on;
+                if (on) videoStatusBarVisible = true;
                 Window window = getWindow();
                 View decor = window.getDecorView();
                 if (on) immersiveMode = false;
@@ -2741,6 +2766,7 @@ public class MainActivity extends AppCompatActivity {
                     if (controller != null) {
                         controller.setAppearanceLightStatusBars(false);
                         controller.setAppearanceLightNavigationBars(false);
+                        controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
                         controller.show(WindowInsetsCompat.Type.systemBars());
                     }
                 } else {
@@ -2770,6 +2796,40 @@ public class MainActivity extends AppCompatActivity {
                 Log.i(TAG, "videoEdgeToEdge=" + on);
             } catch (Throwable t) {
                 Log.w(TAG, "applyVideoEdgeToEdge failed", t);
+            }
+        });
+    }
+
+    /**
+     * Shows or hides the Android status bar over the video. The window keeps its edge-to-edge
+     * layout in both cases, so the movie never moves or shrinks. The navigation bar stays.
+     */
+    private void applyVideoStatusBarVisible(final boolean visible) {
+        runOnUiThread(() -> {
+            try {
+                if (!edgeToEdgeVideo) { videoStatusBarVisible = visible; return; }
+                videoStatusBarVisible = visible;
+                Window window = getWindow();
+                View decor = window.getDecorView();
+                WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, decor);
+                window.setStatusBarColor(Color.TRANSPARENT);
+                if (controller != null) {
+                    controller.setAppearanceLightStatusBars(false);
+                    controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    if (visible) {
+                        controller.show(WindowInsetsCompat.Type.statusBars());
+                    } else {
+                        controller.hide(WindowInsetsCompat.Type.statusBars());
+                    }
+                }
+                if (Build.VERSION.SDK_INT < 30) {
+                    int base = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+                    decor.setSystemUiVisibility(visible ? base : (base | View.SYSTEM_UI_FLAG_FULLSCREEN));
+                }
+                decor.postDelayed(this::emitInsetsToWeb, 80);
+                Log.i(TAG, "videoStatusBarVisible=" + visible);
+            } catch (Throwable t) {
+                Log.w(TAG, "applyVideoStatusBarVisible failed", t);
             }
         });
     }
@@ -2814,7 +2874,13 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (edgeToEdgeVideo) applyVideoEdgeToEdge(true);
+        if (edgeToEdgeVideo) {
+            applyVideoEdgeToEdge(true);
+            if (!videoStatusBarVisible) {
+                Window w = getWindow();
+                w.getDecorView().postDelayed(() -> applyVideoStatusBarVisible(false), 120);
+            }
+        }
         else if (immersiveMode) applyImmersive(true);
     }
 
@@ -2823,7 +2889,11 @@ public class MainActivity extends AppCompatActivity {
         super.onWindowFocusChanged(hasFocus);
         // Android may show the bars again after a dialog or a return from the background.
         if (hasFocus && edgeToEdgeVideo) {
+            final boolean wantStatusBar = videoStatusBarVisible;
             applyVideoEdgeToEdge(true);
+            if (!wantStatusBar) {
+                getWindow().getDecorView().postDelayed(() -> applyVideoStatusBarVisible(false), 120);
+            }
         }
         // Android shows the bars again after a dialog or a return from the background. Hide them again.
         if (hasFocus && immersiveMode) {

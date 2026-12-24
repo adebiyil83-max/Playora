@@ -69,6 +69,15 @@ interface PlayoraNativeBridge {
   // older versions (systemUiVisibility layout flags).
   setVideoEdgeToEdge?(on: boolean): void
 
+  // Android: status bar during video playback. true shows the transparent status bar over
+  // the movie (player controls visible); false hides it completely (controls hidden).
+  // The window keeps its edge-to-edge layout in both states, so the video never moves.
+  setVideoStatusBarVisible?(visible: boolean): void
+
+  // Android: current screen brightness 0..1, so the brightness gesture starts from the
+  // real brightness level instead of jumping to 100%.
+  getScreenBrightness?(): number | Promise<number>
+
   // Android: open this app's system settings page (for blocked permissions).
   openAppSettings?(): void
 
@@ -117,7 +126,8 @@ interface NativeMediaItem {
 | DLNA / UPnP / SMB / FTP | `src/pages/Network.tsx` | `scanNetwork`, `getMediaStreamUrl` |
 | iOS picker | `src/utils/native.ts` | `pickIosDocuments` (helper ready, UI hookup needs the iOS shell) |
 | Immediate video thumbnails | `src/utils/nativeMedia.ts`, `src/components/VideoThumb.tsx` | `getCachedThumbnail`, `startMediaThumbnail`, `invalidateMediaThumbnail` |
-| Transparent status bar over video | `src/App.tsx`, `src/pages/VideoPlayerPage.tsx` | `setVideoEdgeToEdge`, `window.__playoraInsets` |
+| Transparent status bar over video | `src/App.tsx`, `src/pages/VideoPlayerPage.tsx` | `setVideoEdgeToEdge`, `setVideoStatusBarVisible`, `window.__playoraInsets` |
+| Brightness gesture start level | `src/pages/VideoPlayerPage.tsx` | `getScreenBrightness`, `setScreenBrightness` |
 
 ## Permissions
 

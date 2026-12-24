@@ -6,7 +6,13 @@ import { nativeMediaSupported } from '../utils/nativeMedia'
 import type { Track } from '../types'
 import Cover from '../components/Cover'
 import { MusicActionsMenu } from '../components/FileActions'
-import { Heart, Upload, Search, FolderOpen, ArrowLeft, User, Play, Shuffle, ListPlus, AudioLines } from 'lucide-react'
+import { Heart, Upload, Search, FolderOpen, ArrowLeft, User, Play, Shuffle, ListPlus, AudioLines, LayoutGrid, List } from 'lucide-react'
+
+const MUSIC_LAYOUT_KEY = 'playora-music-layout'
+type LayoutMode = 'grid' | 'list'
+function readLayout(): LayoutMode {
+  try { return localStorage.getItem(MUSIC_LAYOUT_KEY) === 'grid' ? 'grid' : 'list' } catch { return 'list' }
+}
 
 const VIEWS = [
   { id: 'songs', label: 'All Songs' },
@@ -43,6 +49,11 @@ export default function Music() {
   const [sort, setSort] = useState('name')
   const [view, setView] = useState<View>('songs')
   const [drill, setDrill] = useState<string | null>(null)
+  const [layout, setLayoutState] = useState<LayoutMode>(() => readLayout())
+  const setLayout = (next: LayoutMode) => {
+    setLayoutState(next)
+    try { localStorage.setItem(MUSIC_LAYOUT_KEY, next) } catch { /* ignore */ }
+  }
   const [toast, setToast] = useState('')
   const flash = (m: string) => { setToast(m); window.setTimeout(() => setToast(''), 2200) }
 
@@ -134,6 +145,10 @@ export default function Music() {
             <option value="played">Sort: Most played</option>
           </select>
         )}
+        <div className="row" style={{ gap: 4, marginLeft: 'auto' }} role="group" aria-label="Music layout">
+          <button type="button" className={'chip' + (layout === 'grid' ? ' active' : '')} onClick={() => setLayout('grid')} aria-label="Grid layout" aria-pressed={layout === 'grid'} title="Grid layout"><LayoutGrid size={14} style={{ verticalAlign: 'middle' }} /> Grid</button>
+          <button type="button" className={'chip' + (layout === 'list' ? ' active' : '')} onClick={() => setLayout('list')} aria-label="List layout" aria-pressed={layout === 'list'} title="List layout"><List size={14} style={{ verticalAlign: 'middle' }} /> List</button>
+        </div>
       </div>
 
       {tracks.length === 0 && (
@@ -167,27 +182,49 @@ export default function Music() {
             <p>Add music or connect a device folder in Settings → Device storage & files.</p>
           </div>
         ) : (
-          <div className="grid">
-            {groups.map(g => (
-              <div key={g.key} className="card media-card" onClick={() => setDrill(g.key)}>
-                <div className="media-thumb" style={{ position: 'relative' }}>
-                  {g.cover ? <Cover src={g.cover} alt={g.key} /> : view === 'albums' ? <Cover src={null} alt={g.key} /> : view === 'artists' ? <User size={30} color="#e9d5ff" /> : view === 'folders' ? <FolderOpen size={30} color="#e9d5ff" /> : <AudioLines size={30} color="#e9d5ff" />}
-                  <button
-                    className="btn-icon"
-                    aria-label={'Play ' + g.key}
-                    title={'Play all ' + g.key}
-                    onClick={e => { e.stopPropagation(); playGroup(g.key) }}
-                    style={{ position: 'absolute', right: 8, bottom: 8, background: 'linear-gradient(135deg,var(--accent),var(--accent-2))', color: '#fff', width: 36, height: 36, display: 'grid', placeItems: 'center' }}
-                  >
-                    <Play size={18} />
-                  </button>
+          <div className={layout === 'list' ? 'vp-list' : 'grid'}>
+            {groups.map(g => {
+              const art = g.cover ? <Cover src={g.cover} alt={g.key} /> : view === 'albums' ? <Cover src={null} alt={g.key} /> : view === 'artists' ? <User size={30} color="#e9d5ff" /> : view === 'folders' ? <FolderOpen size={30} color="#e9d5ff" /> : <AudioLines size={30} color="#e9d5ff" />
+              if (layout === 'list') {
+                return (
+                  <div key={g.key} className="list-row" onClick={() => setDrill(g.key)} style={{ cursor: 'pointer' }}>
+                    <div className="thumb">{art}</div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontWeight: 600, fontSize: 14, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{g.key}</div>
+                      <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>{g.count} {g.count === 1 ? 'song' : 'songs'}</div>
+                    </div>
+                    <button
+                      className="btn-icon"
+                      aria-label={'Play ' + g.key}
+                      title={'Play all ' + g.key}
+                      onClick={e => { e.stopPropagation(); playGroup(g.key) }}
+                    >
+                      <Play size={16} />
+                    </button>
+                  </div>
+                )
+              }
+              return (
+                <div key={g.key} className="card media-card" onClick={() => setDrill(g.key)}>
+                  <div className="media-thumb" style={{ position: 'relative' }}>
+                    {art}
+                    <button
+                      className="btn-icon"
+                      aria-label={'Play ' + g.key}
+                      title={'Play all ' + g.key}
+                      onClick={e => { e.stopPropagation(); playGroup(g.key) }}
+                      style={{ position: 'absolute', right: 8, bottom: 8, background: 'linear-gradient(135deg,var(--accent),var(--accent-2))', color: '#fff', width: 36, height: 36, display: 'grid', placeItems: 'center' }}
+                    >
+                      <Play size={18} />
+                    </button>
+                  </div>
+                  <div className="media-info">
+                    <div className="media-title">{g.key}</div>
+                    <div className="media-sub">{g.count} {g.count === 1 ? 'song' : 'songs'}</div>
+                  </div>
                 </div>
-                <div className="media-info">
-                  <div className="media-title">{g.key}</div>
-                  <div className="media-sub">{g.count} {g.count === 1 ? 'song' : 'songs'}</div>
-                </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         )
       ) : filtered.length === 0 ? (
@@ -215,30 +252,59 @@ export default function Music() {
               </>
             )}
           </div>
-          <div>
-            {filtered.map(t => (
-              <div key={t.id} className="list-row" onClick={() => playTrack(t.id, filtered.map(x => x.id))} style={{ cursor: 'pointer' }}>
-                <div className="thumb">
-                  <Cover src={t.cover} alt={t.name + ' artwork'} />
-                </div>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontWeight: 600, fontSize: 14, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{t.name}</div>
-                  <div style={{ fontSize: 12, color: 'var(--fg-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {t.artist} • {t.album}{t.genre && t.genre !== 'Unknown' ? ' • ' + t.genre : ''}
-                    {' · '}
-                    {[t.format ? t.format.toUpperCase() : null, t.size ? formatBytes(t.size) : null].filter(Boolean).join(' ') || 'File'}
+          <div className={layout === 'grid' ? 'grid' : ''}>
+            {filtered.map(t => {
+              const ids = filtered.map(x => x.id)
+              if (layout === 'grid') {
+                return (
+                  <div key={t.id} className="card media-card" onClick={() => playTrack(t.id, ids)} style={{ cursor: 'pointer' }}>
+                    <div className="media-thumb" style={{ position: 'relative' }}>
+                      <Cover src={t.cover} alt={t.name + ' artwork'} />
+                      <div className="play-overlay"><Play size={28} color="white" /></div>
+                    </div>
+                    <div className="media-info">
+                      <div className="media-title" title={t.name}>{t.name}</div>
+                      <div className="media-sub">{t.artist} • {t.album}</div>
+                      <div className="row" style={{ justifyContent: 'space-between', marginTop: 4 }}>
+                        <span style={{ fontSize: 11.5, color: 'var(--fg-muted)' }}>{formatTime(t.duration)}</span>
+                        <div className="row" style={{ gap: 0 }}>
+                          <button className="btn-icon" onClick={e => { e.stopPropagation(); addToQueue(t.id, false); flash(`Added "${t.name}" to the queue`) }} aria-label={'Add ' + t.name + ' to queue'} title="Add to queue">
+                            <ListPlus size={15} />
+                          </button>
+                          <button className="btn-icon" onClick={e => { e.stopPropagation(); toggleFav(t.id) }} style={{ color: t.favorite ? 'var(--danger)' : 'inherit' }} aria-label="Favourite">
+                            <Heart size={15} fill={t.favorite ? 'currentColor' : 'none'} />
+                          </button>
+                          <MusicActionsMenu track={t} onToast={flash} />
+                        </div>
+                      </div>
+                    </div>
                   </div>
+                )
+              }
+              return (
+                <div key={t.id} className="list-row" onClick={() => playTrack(t.id, ids)} style={{ cursor: 'pointer' }}>
+                  <div className="thumb">
+                    <Cover src={t.cover} alt={t.name + ' artwork'} />
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontWeight: 600, fontSize: 14, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{t.name}</div>
+                    <div style={{ fontSize: 12, color: 'var(--fg-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {t.artist} • {t.album}{t.genre && t.genre !== 'Unknown' ? ' • ' + t.genre : ''}
+                      {' · '}
+                      {[t.format ? t.format.toUpperCase() : null, t.size ? formatBytes(t.size) : null].filter(Boolean).join(' ') || 'File'}
+                    </div>
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>{formatTime(t.duration)}</div>
+                  <button className="btn-icon" onClick={e => { e.stopPropagation(); addToQueue(t.id, false); flash(`Added "${t.name}" to the queue`) }} aria-label={'Add ' + t.name + ' to queue'} title="Add to queue">
+                    <ListPlus size={16} />
+                  </button>
+                  <button className="btn-icon" onClick={e => { e.stopPropagation(); toggleFav(t.id) }} style={{ color: t.favorite ? 'var(--danger)' : 'inherit' }} aria-label="Favourite">
+                    <Heart size={16} fill={t.favorite ? 'currentColor' : 'none'} />
+                  </button>
+                  <MusicActionsMenu track={t} onToast={flash} />
                 </div>
-                <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>{formatTime(t.duration)}</div>
-                <button className="btn-icon" onClick={e => { e.stopPropagation(); addToQueue(t.id, false); flash(`Added "${t.name}" to the queue`) }} aria-label={'Add ' + t.name + ' to queue'} title="Add to queue">
-                  <ListPlus size={16} />
-                </button>
-                <button className="btn-icon" onClick={e => { e.stopPropagation(); toggleFav(t.id) }} style={{ color: t.favorite ? 'var(--danger)' : 'inherit' }} aria-label="Favourite">
-                  <Heart size={16} fill={t.favorite ? 'currentColor' : 'none'} />
-                </button>
-                <MusicActionsMenu track={t} onToast={flash} />
-              </div>
-            ))}
+              )
+            })}
           </div>
         </>
       )}
