@@ -28,4 +28,4 @@ jobs:
           test -f ~/.android/debug.keystore
           ls -l ~/.android/debug.keystore
           base64 -w0 ~/.android/debug.keystore > debug.keystore.b64
-          gh release upload android-debug debug.keystore.b64 --clobber
+          gh release upload android-debug debug.keystore.b64 --clobber --repo adebiyil83-max/Playora
