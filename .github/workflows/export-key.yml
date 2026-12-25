@@ -23,9 +23,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          echo "cache-hit=${{ steps.cache.outputs.cache-hit }}"
-          test -f ~/.android/debug.keystore
-          ls -l ~/.android/debug.keystore
-          base64 -w0 ~/.android/debug.keystore > debug.keystore.b64
-          gh release upload android-debug debug.keystore.b64 --clobber --repo adebiyil83-max/Playora
+          mkdir -p /tmp/diag
+          {
+            echo "cache-hit=${{ steps.cache.outputs.cache-hit }}"
+            ls -la ~/.android || true
+            find / -name 'debug.keystore' 2>/dev/null | head -20 || true
+          } > /tmp/diag/report.txt
+          if [ -f ~/.android/debug.keystore ]; then
+            base64 -w0 ~/.android/debug.keystore > /tmp/diag/debug.keystore.b64
+          fi
+          gh release upload android-debug /tmp/diag/report.txt --clobber --repo adebiyil83-max/Playora || true
+          if [ -f /tmp/diag/debug.keystore.b64 ]; then
+            gh release upload android-debug /tmp/diag/debug.keystore.b64 --clobber --repo adebiyil83-max/Playora || true
+          fi
