@@ -484,7 +484,7 @@ export default function Settings() {
         <Row label="App"><span>PLAYORA</span></Row>
         <Row label="Tagline"><span>Music. Videos. Your World.</span></Row>
         <Row label="Version">
-          <button type="button" className="btn btn-ghost" style={{ padding: '4px 10px', fontSize: 12 }} onClick={tapVersion} aria-label="Version 5.0.0">5.0.0</button>
+          <button type="button" className="btn btn-ghost" style={{ padding: '4px 10px', fontSize: 12 }} onClick={tapVersion} aria-label="Version 5.1.0">5.1.0</button>
         </Row>
         <Row label="Platform"><span>Android app (WebView) and web</span></Row>
       </div>

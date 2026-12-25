@@ -1572,14 +1572,14 @@ export default function VideoPlayerPage() {
     }
     if (showSettingsRef.current) { setShowSettings(false); return }
     const now = Date.now()
-    // Controls visible: one tap hides them at once. A quick second tap is never treated as a
-    // double tap here, so it cannot pause, play or seek by mistake when the user only wants
-    // to hide the controls.
+    // Controls visible: one tap hides them at once. The tap also starts the double-tap
+    // window, so a quick second tap on the same side still runs its own action (centre
+    // play/pause, left rewind, right forward). A single tap only hides the controls.
     if (showControlsRef.current) {
-      lastTapRef.current = null
       if (pendingSingleRef.current !== null) { window.clearTimeout(pendingSingleRef.current); pendingSingleRef.current = null }
       clearHide()
       setShowControls(false)
+      lastTapRef.current = { time: now, region }
       return
     }
     const prev = lastTapRef.current
@@ -2226,26 +2226,31 @@ export default function VideoPlayerPage() {
           )
         })()}
 
-        {/* Double-tap skip indicator: translucent side overlay with icon, skip amount and time */}
-        {skipInd && (
-          <div key={skipInd.side} className={'vp-skip-ind ' + skipInd.side} data-player-ui aria-live="polite">
-            <span key={skipInd.id} className="vp-skip-ring" aria-hidden="true" />
-            <span key={skipInd.id + 'b'} className="vp-skip-ring ring-2" aria-hidden="true" />
-            <span className="vp-skip-circle">
-              {skipInd.side === 'right' ? <FastForward size={26} fill="currentColor" /> : <Rewind size={26} fill="currentColor" />}
-            </span>
-            <span className="vp-skip-amount">{skipInd.side === 'right' ? '+10 seconds' : '\u221210 seconds'}</span>
-            {Math.abs(skipInd.total) > 10 && (
-              <span className="vp-skip-total">total {skipInd.total >= 0 ? '+' : '\u2212'}{Math.abs(skipInd.total)} s</span>
-            )}
-            <span className="vp-skip-time">{formatTime(skipInd.target)}</span>
-          </div>
-        )}
+        {/* Double-tap skip indicator: large translucent half-circle at the edge, with a
+            forward/back icon, the skip amount and the new time (like the reference). */}
+        {skipInd && (() => {
+          const sec = Math.abs(skipInd.total) > 10 ? skipInd.total : (skipInd.side === 'right' ? 10 : -10)
+          return (
+            <div key={skipInd.id} className={'vp-skip-ind ' + skipInd.side} data-player-ui aria-live="polite">
+              <span className="vp-skip-shape" aria-hidden="true" />
+              <span className="vp-skip-content">
+                <span className="vp-skip-icon">
+                  {skipInd.side === 'right' ? <FastForward size={32} fill="currentColor" /> : <Rewind size={32} fill="currentColor" />}
+                </span>
+                <span className="vp-skip-amount">
+                  {sec >= 0 ? '+' : '\u2212'}{Math.abs(sec)}s ({formatTime(skipInd.target)})
+                </span>
+              </span>
+            </div>
+          )
+        })()}
 
-        {/* Centre double-tap play/pause feedback */}
+        {/* Centre double-tap play/pause feedback: centred on the screen, never at an edge */}
         {seekFeedback && seekFeedback.side === 'center' && (
           <div key={seekFeedback.id} className="vp-seek-feedback center" aria-live="polite">
-            {seekFeedback.text === 'Play' ? <Play size={40} fill="#fff" /> : <Pause size={40} fill="#fff" />}
+            {seekFeedback.text === 'Play'
+              ? <Play size={44} fill="#fff" style={{ marginLeft: 4 }} />
+              : <Pause size={44} fill="#fff" />}
           </div>
         )}
         {holdSpeed && <div className="vp-hold-badge" data-player-ui><FastForward size={16} /> 2x speed · release to restore</div>}

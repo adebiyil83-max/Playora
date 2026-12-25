@@ -48,16 +48,60 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x android/gradlew
 
-      - name: Keep the Android debug signing key
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: playora-android-debug-keystore-v1
-
-      - name: Build debug APK
+      - name: Build signed release APK
         working-directory: android
         shell: bash
-        run: set -o pipefail; ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
+        run: set -o pipefail; ./gradlew assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
+
+      - name: Verify APK package, version and signing key
+        if: success()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BT="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          NEW="$("$BT/aapt" dump badging "$APK" | grep -m1 '^package:')"
+          echo "New APK: $NEW" | tee -a "$GITHUB_STEP_SUMMARY"
+          "$BT/apksigner" verify --print-certs "$APK" > /tmp/new-signing.txt
+          NEW_CERT="$(grep -m1 'certificate SHA-256 digest' /tmp/new-signing.txt | awk '{print $NF}')"
+          NEW_ID="$(echo "$NEW" | sed -nE "s/.*name='([^']+)'.*/\1/p")"
+          NEW_CODE="$(echo "$NEW" | sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p")"
+          NEW_NAME="$(echo "$NEW" | sed -nE "s/.*versionName='([^']+)'.*/\1/p")"
+          echo "- New: package=$NEW_ID versionCode=$NEW_CODE versionName=$NEW_NAME certSHA256=$NEW_CERT" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$NEW_ID" = "com.playora.app"
+          rm -rf /tmp/prev-apk && mkdir -p /tmp/prev-apk
+          if gh release download android-debug --pattern '*.apk' --dir /tmp/prev-apk 2>/dev/null; then
+            OLD="$(ls /tmp/prev-apk/*.apk | head -1)"
+            OLD_PKG="$("$BT/aapt" dump badging "$OLD" | grep -m1 '^package:')"
+            OLD_CERT="$("$BT/apksigner" verify --print-certs "$OLD" | grep -m1 'certificate SHA-256 digest' | awk '{print $NF}')"
+            OLD_ID="$(echo "$OLD_PKG" | sed -nE "s/.*name='([^']+)'.*/\1/p")"
+            OLD_CODE="$(echo "$OLD_PKG" | sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p")"
+            echo "- Previous: package=$OLD_ID versionCode=$OLD_CODE certSHA256=$OLD_CERT" | tee -a "$GITHUB_STEP_SUMMARY"
+            test "$OLD_ID" = "$NEW_ID"
+            if [ "$NEW_CODE" -lt "$OLD_CODE" ]; then
+              echo "::error::versionCode must not decrease ($OLD_CODE -> $NEW_CODE)"
+              exit 1
+            fi
+            if [ "$NEW_CODE" -eq "$OLD_CODE" ]; then
+              echo "::warning::versionCode did not increase ($NEW_CODE). Increase versionCode before the next release."
+            fi
+            if [ "$OLD_CERT" != "$NEW_CERT" ]; then
+              echo "::warning::Signing key differs from the previous release APK. This is the one-time move to the permanent release key."
+            fi
+          else
+            echo "- No previous release APK found." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Remove old debug-signed APK asset
+        if: success()
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release delete-asset android-debug app-debug.apk -y
 
       - name: Report failure
         if: failure()
@@ -81,15 +125,17 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: playora-debug-apk
-          path: android/app/build/outputs/apk/debug/*.apk
+          name: playora-release-apk
+          path: android/app/build/outputs/apk/release/*.apk
 
       - name: Publish APK to GitHub Release
         if: success()
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-debug
-          name: PLAYORA Android debug APK
-          files: android/app/build/outputs/apk/debug/*.apk
-          make_latest: false
-          prerelease: true
+          name: PLAYORA Android APK
+          body: |
+            Download `app-release.apk` and tap Install. It updates the installed PLAYORA app in place and keeps your data.
+          files: android/app/build/outputs/apk/release/*.apk
+          make_latest: true
+          prerelease: false
