@@ -1,0 +1,31 @@
+name: Export cached signing key (temporary)
+
+on:
+  push:
+    branches: ['freebuff/ddbba15b655d9943871c22eb']
+
+permissions:
+  contents: write
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Restore debug keystore cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: playora-android-debug-keystore-v1
+
+      - name: Export keystore as release asset
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "cache-hit=${{ steps.cache.outputs.cache-hit }}"
+          test -f ~/.android/debug.keystore
+          ls -l ~/.android/debug.keystore
+          base64 -w0 ~/.android/debug.keystore > debug.keystore.b64
+          gh release upload android-debug debug.keystore.b64 --clobber
