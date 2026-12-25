@@ -67,9 +67,9 @@ jobs:
           echo "New APK: $NEW" | tee -a "$GITHUB_STEP_SUMMARY"
           "$BT/apksigner" verify --print-certs "$APK" > /tmp/new-signing.txt
           NEW_CERT="$(grep -m1 'certificate SHA-256 digest' /tmp/new-signing.txt | awk '{print $NF}')"
-          NEW_ID="$(echo "$NEW" | sed -nE "s/.*name='([^']+)'.*/\1/p")"
-          NEW_CODE="$(echo "$NEW" | sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p")"
-          NEW_NAME="$(echo "$NEW" | sed -nE "s/.*versionName='([^']+)'.*/\1/p")"
+          NEW_ID="$(echo "$NEW" | sed -nE "s/^package: name='([^']+)'.*/\1/p")"
+          NEW_CODE="$(echo "$NEW" | sed -nE "s/^package: name='[^']*' versionCode='([0-9]+)'.*/\1/p")"
+          NEW_NAME="$(echo "$NEW" | sed -nE "s/^package: name='[^']*' versionCode='[0-9]+' versionName='([^']+)'.*/\1/p")"
           echo "- New: package=$NEW_ID versionCode=$NEW_CODE versionName=$NEW_NAME certSHA256=$NEW_CERT" | tee -a "$GITHUB_STEP_SUMMARY"
           test "$NEW_ID" = "com.playora.app"
           rm -rf /tmp/prev-apk && mkdir -p /tmp/prev-apk
@@ -77,8 +77,8 @@ jobs:
             OLD="$(ls /tmp/prev-apk/*.apk | head -1)"
             OLD_PKG="$("$BT/aapt" dump badging "$OLD" | grep -m1 '^package:')"
             OLD_CERT="$("$BT/apksigner" verify --print-certs "$OLD" | grep -m1 'certificate SHA-256 digest' | awk '{print $NF}')"
-            OLD_ID="$(echo "$OLD_PKG" | sed -nE "s/.*name='([^']+)'.*/\1/p")"
-            OLD_CODE="$(echo "$OLD_PKG" | sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p")"
+            OLD_ID="$(echo "$OLD_PKG" | sed -nE "s/^package: name='([^']+)'.*/\1/p")"
+            OLD_CODE="$(echo "$OLD_PKG" | sed -nE "s/^package: name='[^']*' versionCode='([0-9]+)'.*/\1/p")"
             echo "- Previous: package=$OLD_ID versionCode=$OLD_CODE certSHA256=$OLD_CERT" | tee -a "$GITHUB_STEP_SUMMARY"
             test "$OLD_ID" = "$NEW_ID"
             if [ "$NEW_CODE" -lt "$OLD_CODE" ]; then
