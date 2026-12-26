@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useStore, DASHBOARD_WIDGETS } from '../store'
 import { useNavigate } from 'react-router-dom'
-import { formatTime } from '../utils/format'
+import { formatTime, formatDuration } from '../utils/format'
 import { Play, Music2, Video as VideoIcon, Search, Archive, Wifi, Moon, Sparkles, Settings2, ArrowUp, ArrowDown, EyeOff, RotateCcw, ListMusic, X, Plus, Heart, Folder } from 'lucide-react'
 import { videoCategoryOf } from '../utils/videoOrg'
 import { folderShortcuts } from '../utils/folders'
@@ -77,6 +77,7 @@ export default function Home() {
         <QuickCard icon={<Music2 />} label="Music" count={tracks.length + (tracks.length === 1 ? ' track' : ' tracks')} onClick={() => navigate('/music')} color="#16a34a" />
         <QuickCard icon={<VideoIcon />} label="Videos" count={videos.length + (videos.length === 1 ? ' video' : ' videos')} onClick={() => navigate('/videos')} color="#0d9488" />
         <QuickCard icon={<Heart />} label="Favourites" count={favoriteCount === 0 ? 'No favourites yet' : `${favoriteCount} ${favoriteCount === 1 ? 'favourite' : 'favourites'}`} onClick={() => navigate('/favourites')} color="#15803d" />
+        <QuickCard icon={<ListMusic />} label="Playlists" count={playlists.length === 0 ? 'No playlists yet' : `${playlists.length} ${playlists.length === 1 ? 'playlist' : 'playlists'}`} onClick={() => navigate('/playlists')} color="#0f766e" />
       </div>
     )
     if (id === 'recent') return (
@@ -102,13 +103,13 @@ export default function Home() {
                 <div className="media-thumb vp-card-thumb" style={{ aspectRatio: '16/9' }}>
                   <VideoThumb video={v} size={26} />
                   <div className="play-overlay"><Play size={28} color="white" /></div>
-                  {v.duration > 0 && <span style={{ position: 'absolute', right: 6, bottom: 8, background: 'rgba(0,0,0,.78)', color: '#fff', fontSize: 11, padding: '1px 6px', borderRadius: 6 }}>{formatTime(v.duration)}</span>}
+                  {v.duration > 0 && <span style={{ position: 'absolute', right: 6, bottom: 8, background: 'rgba(0,0,0,.78)', color: '#fff', fontSize: 11, padding: '1px 6px', borderRadius: 6 }}>{formatDuration(v.duration)}</span>}
                   <span className="vp-card-progress"><span style={{ width: pct + '%' }} /></span>
                 </div>
                 <div className="media-info">
                   <div className="media-title">{v.name}</div>
                   <div className="media-sub">
-                    {v.watched ? 'Watched · tap to play again' : canResume ? `Resume at ${formatTime(v.position || 0)}${v.duration > 0 ? ` of ${formatTime(v.duration)}` : ''}` : 'Last watched: not started'}
+                    {v.watched ? 'Watched · tap to play again' : canResume ? `Resume at ${formatTime(v.position || 0)}${v.duration > 0 ? ` of ${formatDuration(v.duration)}` : ''}` : 'Last watched: not started'}
                   </div>
                 </div>
               </div>

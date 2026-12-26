@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useStore } from '../store'
-import { formatTime } from '../utils/format'
+import { formatTime, formatDuration } from '../utils/format'
 import { nextEpisode, previousEpisode, seriesInfoOf, episodeLabel } from '../utils/videoOrg'
 import { refreshNativeStreamUrls } from '../utils/nativeMedia'
 import {
@@ -775,18 +775,38 @@ export default function VideoPlayerPage() {
         }
       }).catch(() => { /* ignore */ })
     }
-    // Start the brightness gesture from the phone's real current brightness, not from 100%.
-    if (hasNative('getScreenBrightness')) {
-      nativeGetScreenBrightness().then((b) => {
-        if (alive && typeof b === 'number' && isFinite(b)) {
-          const nb = Math.max(0.01, Math.min(1, b))
-          brightnessRef.current = nb
-          setBrightness(nb)
+    // Brightness: use a saved manual value, or follow the phone's system brightness.
+    // Following the system removes the window override (BRIGHTNESS_OVERRIDE_NONE), so Android
+    // shows the video at the phone's real current brightness. The gesture starts from that value.
+    let timer: number | null = null
+    const manual = useStore.getState().settings.videoBrightnessManual
+    const apply = (b: number | null) => {
+      if (alive && typeof b === 'number' && isFinite(b)) {
+        const nb = Math.max(0.01, Math.min(1, b))
+        brightnessRef.current = nb
+        setBrightness(nb)
+      }
+    }
+    if (hasNative('setScreenBrightness')) {
+      if (typeof manual === 'number' && isFinite(manual)) {
+        const nb = Math.max(0.01, Math.min(1, manual))
+        brightnessRef.current = nb
+        setBrightness(nb)
+        try { nativeSetScreenBrightness(nb) } catch { /* ignore */ }
+      } else {
+        try { nativeSetScreenBrightness(-1) } catch { /* ignore */ }
+        if (hasNative('getScreenBrightness')) {
+          timer = window.setTimeout(() => {
+            nativeGetScreenBrightness().then(apply).catch(() => { /* ignore */ })
+          }, 80)
         }
-      }).catch(() => { /* ignore */ })
+      }
+    } else if (hasNative('getScreenBrightness')) {
+      nativeGetScreenBrightness().then(apply).catch(() => { /* ignore */ })
     }
     return () => {
       alive = false
+      if (timer !== null) window.clearTimeout(timer)
       if (hasNative('setScreenBrightness')) { try { nativeSetScreenBrightness(-1) } catch { /* ignore */ } }
       if (hasNative('setOrientation')) { try { nativeSetOrientation('default') } catch { /* ignore */ } }
     }
@@ -1112,6 +1132,25 @@ export default function VideoPlayerPage() {
     if (!v) return
     v.muted = !v.muted
     setMuted(v.muted)
+  }
+
+  /** Drop the manual brightness and follow the phone's system brightness again. */
+  const followSystemBrightness = () => {
+    setSettings({ videoBrightnessManual: null })
+    if (hasNative('setScreenBrightness')) { try { nativeSetScreenBrightness(-1) } catch { /* ignore */ } }
+    if (hasNative('getScreenBrightness')) {
+      window.setTimeout(() => {
+        nativeGetScreenBrightness().then((b) => {
+          if (typeof b === 'number' && isFinite(b)) {
+            const nb = Math.max(0.01, Math.min(1, b))
+            brightnessRef.current = nb
+            setBrightness(nb)
+          }
+        }).catch(() => { /* ignore */ })
+      }, 80)
+    }
+    setCaptureMsg('Brightness follows the phone again.')
+    bump()
   }
 
   const ensureAudioGraph = () => {
@@ -1765,6 +1804,8 @@ export default function VideoPlayerPage() {
       return
     }
     if (g && (g.mode === 'bright' || g.mode === 'vol')) {
+      // Keep a manual brightness choice for later videos and sessions.
+      if (g.mode === 'bright') setSettings({ videoBrightnessManual: Math.round(brightnessRef.current * 1000) / 1000 })
       // Resume the auto-hide only if the controls were already visible before the gesture.
       if (showControlsRef.current && playingRef.current) scheduleHide()
       return
@@ -2155,7 +2196,9 @@ export default function VideoPlayerPage() {
         className="video-player-wrap vp-wrap"
         style={{
           flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative',
-          filter: `brightness(${Math.max(0.05, (nightMode ? Math.max(0.4, vc.brightness * 0.6) : vc.brightness) * brightness)}) contrast(${vc.contrast}) saturate(${vc.saturation}) hue-rotate(${vc.hue}deg) sepia(${vc.warmth || 0}%)`,
+          // On Android the native window brightness sets the real screen brightness, so the
+          // CSS brightness factor stays 1 to avoid dimming the picture twice.
+          filter: `brightness(${Math.max(0.05, (nightMode ? Math.max(0.4, vc.brightness * 0.6) : vc.brightness) * (hasNative('setScreenBrightness') ? 1 : brightness))}) contrast(${vc.contrast}) saturate(${vc.saturation}) hue-rotate(${vc.hue}deg) sepia(${vc.warmth || 0}%)`,
           background: cinema ? '#000' : undefined,
           touchAction: panel ? 'pan-y' : 'none', userSelect: 'none',
         }}
@@ -2227,7 +2270,7 @@ export default function VideoPlayerPage() {
         })()}
 
         {/* Double-tap skip indicator: large translucent half-circle at the edge, with a
-            forward/back icon, the skip amount and the new time (like the reference). */}
+            forward/back icon and the accumulated skip amount (for example +10s), like the reference. */}
         {skipInd && (() => {
           const sec = Math.abs(skipInd.total) > 10 ? skipInd.total : (skipInd.side === 'right' ? 10 : -10)
           return (
@@ -2238,7 +2281,7 @@ export default function VideoPlayerPage() {
                   {skipInd.side === 'right' ? <FastForward size={32} fill="currentColor" /> : <Rewind size={32} fill="currentColor" />}
                 </span>
                 <span className="vp-skip-amount">
-                  {sec >= 0 ? '+' : '\u2212'}{Math.abs(sec)}s ({formatTime(skipInd.target)})
+                  {sec >= 0 ? '+' : '\u2212'}{Math.abs(sec)}s
                 </span>
               </span>
             </div>
@@ -2397,7 +2440,7 @@ export default function VideoPlayerPage() {
             {/* BOTTOM: full-width timeline + main controls */}
             <div className="vp-bottom" data-player-ui onPointerDown={bump} onTouchStart={bump} onClick={bump}>
               <div className="vp-timeline-row">
-                <span className="vp-time" aria-label="Current time">{formatTime(timelineValue)}</span>
+                <span className="vp-time" aria-label="Current time">{formatTime(timelineValue, duration >= 3600)}</span>
                 <div className="vp-timeline">
                   {dragging && dragTime !== null && (
                     <div className="vp-drag-bubble" style={{ left: `clamp(54px, ${timelinePct}%, calc(100% - 54px))` }}>
@@ -2434,7 +2477,7 @@ export default function VideoPlayerPage() {
                     <div className="vp-timeline-thumb" style={{ left: timelinePct + '%' }} />
                   </div>
                 </div>
-                <span className="vp-time" style={{ textAlign: 'right' }} aria-label="Total duration">{formatTime(duration)}</span>
+                <span className="vp-time" style={{ textAlign: 'right' }} aria-label="Total duration">{formatTime(duration, duration >= 3600)}</span>
               </div>
               <div className="vp-main-controls">
                 <button type="button" className="vp-ctrl" onClick={() => { goPrev(); bump() }} aria-label="Previous video" title="Previous video">
@@ -2490,7 +2533,7 @@ export default function VideoPlayerPage() {
               <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 8 }}>Video information</div>
               <div style={{ fontSize: 13, lineHeight: 1.6 }}>
                 <div><strong>Name:</strong> {video.name}</div>
-                <div><strong>Duration:</strong> {formatTime(duration || video.duration)}</div>
+                <div><strong>Duration:</strong> {formatDuration(duration || video.duration, 'long')}</div>
                 <div><strong>Resolution:</strong> {video.width && video.height ? `${video.width}×${video.height}` : 'Unknown'}</div>
                 <div><strong>Format:</strong> {video.format || 'Unknown'}</div>
                 <div><strong>Size:</strong> {video.size ? (video.size / 1024 / 1024).toFixed(2) + ' MB' : 'Unknown'}</div>
@@ -2540,6 +2583,15 @@ export default function VideoPlayerPage() {
             <select className="select" style={{ width: 100 }} value={speed} onChange={e => setSpeed(+e.target.value)}>
               {SPEEDS.map(s => <option key={s} value={s}>{s}x</option>)}
             </select>
+          </div>
+          <div className="row" style={{ marginBottom: 10, gap: 8, flexWrap: 'wrap' }}>
+            <label style={{ fontSize: 13 }}><Sun size={13} style={{ verticalAlign: 'middle' }} /> Brightness</label>
+            <span style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
+              {settings.videoBrightnessManual != null
+                ? `Manual ${Math.round(settings.videoBrightnessManual * 100)}%`
+                : `Following phone (${Math.round(brightness * 100)}%)`}
+            </span>
+            <button type="button" className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={followSystemBrightness} disabled={settings.videoBrightnessManual == null}>Follow phone brightness</button>
           </div>
           <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>Video colour and cinema</div>
           {([
@@ -2646,7 +2698,7 @@ export default function VideoPlayerPage() {
 
           {castNote && <div style={{ fontSize: 12, color: 'var(--fg-muted)', marginBottom: 8 }}>{castNote}</div>}
           <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
-            Single tap shows or hides the controls. While playing, the controls and the Android status bar hide together after 4 seconds. While paused, the controls and the status bar stay visible; tap the video or press Play to resume. Tap the timeline to jump there, or drag it for precise seeking (a full-width drag moves through the whole video). Drag left or right on the video to seek up to 15 seconds per gesture. Swipe up or down on the left side for brightness (it starts from the real current brightness) and on the right side for volume. Double-tap the centre to play or pause. Double-tap the left or right side to skip 10 seconds; repeated double taps add up. Tap the video outside an open menu to close the menu. Press and hold the subtitle text and drag it up or down to move it inside the picture. Press and hold for 2x speed; release to restore. Press Home while a video plays to continue in Picture-in-Picture.
+            Single tap shows or hides the controls. While playing, the controls and the Android status and navigation bars hide together after 4 seconds. While paused, the controls and the system bars stay visible; tap the video or press Play to resume. Tap the timeline to jump there, or drag it for precise seeking (a full-width drag moves through the whole video). Drag left or right on the video to seek up to 15 seconds per gesture. Swipe up or down on the left side for brightness (it starts from the real current brightness) and on the right side for volume. Double-tap the centre to play or pause. Double-tap the left or right side to skip 10 seconds; repeated double taps add up. Tap the video outside an open menu to close the menu. Press and hold the subtitle text and drag it up or down to move it inside the picture. Press and hold for 2x speed; release to restore. Press Home while a video plays to continue in Picture-in-Picture.
             {nextEp ? ' When this episode ends, the next episode starts automatically after a short countdown.' : ''}
           </div>
         </div>

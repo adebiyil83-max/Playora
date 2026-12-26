@@ -1,4 +1,4 @@
-import { useRef, useState, useMemo } from 'react'
+import { useRef, useState, useMemo, useEffect } from 'react'
 import { useStore } from '../store'
 import { formatTime, formatBytes } from '../utils/format'
 import { addSessionRoot } from '../utils/device'
@@ -6,7 +6,9 @@ import { nativeMediaSupported } from '../utils/nativeMedia'
 import type { Track } from '../types'
 import Cover from '../components/Cover'
 import { MusicActionsMenu } from '../components/FileActions'
-import { Heart, Upload, Search, FolderOpen, ArrowLeft, User, Play, Shuffle, ListPlus, AudioLines, LayoutGrid, List } from 'lucide-react'
+import { BulkActionBar, AddToPlaylistDialog, ConfirmDeleteDialog, SelectionCheck } from '../components/BulkSelection'
+import { nativeFileAction, nativeFilesAvailable, shareMediaFiles, mimeOfName } from '../utils/fileActions'
+import { Heart, Upload, Search, FolderOpen, ArrowLeft, User, Play, Shuffle, ListPlus, AudioLines, LayoutGrid, List, Share2, Trash2, Loader2 } from 'lucide-react'
 
 const MUSIC_LAYOUT_KEY = 'playora-music-layout'
 type LayoutMode = 'grid' | 'list'
@@ -44,6 +46,10 @@ export default function Music() {
   const playTrack = useStore(s => s.playTrack)
   const addToQueue = useStore(s => s.addToQueue)
   const toggleFav = useStore(s => s.toggleFavoriteTrack)
+  const playlists = useStore(s => s.playlists)
+  const addToPlaylist = useStore(s => s.addToPlaylist)
+  const createPlaylist = useStore(s => s.createPlaylist)
+  const removeTrack = useStore(s => s.removeTrack)
   const fileRef = useRef<HTMLInputElement>(null)
   const [q, setQ] = useState('')
   const [sort, setSort] = useState('name')
@@ -55,7 +61,16 @@ export default function Music() {
     try { localStorage.setItem(MUSIC_LAYOUT_KEY, next) } catch { /* ignore */ }
   }
   const [toast, setToast] = useState('')
-  const flash = (m: string) => { setToast(m); window.setTimeout(() => setToast(''), 2200) }
+  const flash = (m: string) => { setToast(m); window.setTimeout(() => setToast(''), 3000) }
+  const [selectMode, setSelectMode] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const [plOpen, setPlOpen] = useState(false)
+  const [delOpen, setDelOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [deleteBusy, setDeleteBusy] = useState(false)
+  const holdTimer = useRef<number | null>(null)
+  const holdFired = useRef(false)
+  useEffect(() => () => { if (holdTimer.current !== null) window.clearTimeout(holdTimer.current) }, [])
 
   const matches = (t: Track) => {
     const low = q.trim().toLowerCase()
@@ -114,11 +129,109 @@ export default function Music() {
 
   const showGroups = GROUP_VIEWS.includes(view) && !drill
   const groupLabel = view === 'albums' ? 'Album' : view === 'artists' ? 'Artist' : view === 'genres' ? 'Genre' : 'Folder'
+  const selectedTracks = useMemo(() => tracks.filter(t => selectedIds.has(t.id)), [tracks, selectedIds])
+
+  // ---- multi-selection: press and hold a song, then tap more songs ----
+  const cancelSelectHold = () => {
+    if (holdTimer.current !== null) { window.clearTimeout(holdTimer.current); holdTimer.current = null }
+  }
+  const enterSelect = (id: string) => {
+    setSelectMode(true)
+    setSelectedIds(new Set([id]))
+  }
+  const startSelectHold = (e: React.PointerEvent, id: string) => {
+    if ((e.target as HTMLElement).closest?.('button')) return
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    if (holdTimer.current !== null) window.clearTimeout(holdTimer.current)
+    holdFired.current = false
+    holdTimer.current = window.setTimeout(() => {
+      holdTimer.current = null
+      holdFired.current = true
+      try { if (navigator.vibrate) navigator.vibrate(12) } catch { /* ignore */ }
+      enterSelect(id)
+    }, 500)
+  }
+  const toggleSelected = (id: string) => {
+    setSelectedIds(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id); else next.add(id)
+      return next
+    })
+  }
+  const cancelSelection = () => {
+    cancelSelectHold()
+    holdFired.current = false
+    setSelectMode(false)
+    setSelectedIds(new Set())
+    setPlOpen(false)
+    setDelOpen(false)
+  }
+  const selectAll = () => setSelectedIds(new Set(filtered.map(t => t.id)))
+  const onItemClick = (t: Track, list: Track[]) => {
+    if (holdFired.current) { holdFired.current = false; cancelSelectHold(); return }
+    if (selectMode) { toggleSelected(t.id); return }
+    playTrack(t.id, list.map(x => x.id))
+  }
+  const shareSelected = async () => {
+    const list = selectedTracks
+    if (!list.length) return
+    setBusy(true)
+    const msg = await shareMediaFiles(list.map(t => ({ uri: t.uri, url: t.url, name: t.fileName || t.name, mime: mimeOfName(t.fileName || t.name, 'audio') })))
+    setBusy(false)
+    if (msg) flash(msg)
+  }
+  const addSelectedToPlaylist = (playlistId: string) => {
+    const list = selectedTracks
+    list.forEach(t => addToPlaylist(playlistId, t.id))
+    const p = playlists.find(x => x.id === playlistId)
+    setPlOpen(false)
+    flash(`Added ${list.length} ${list.length === 1 ? 'song' : 'songs'} to ${p?.name || 'playlist'}.`)
+  }
+  const createAndAddToPlaylist = (name: string) => {
+    const id = createPlaylist(name)
+    const list = selectedTracks
+    list.forEach(t => addToPlaylist(id, t.id))
+    setPlOpen(false)
+    flash(`Created playlist ${name} with ${list.length} ${list.length === 1 ? 'song' : 'songs'}.`)
+  }
+  const selectedAllFav = selectedTracks.length > 0 && selectedTracks.every(t => t.favorite)
+  const toggleFavSelected = () => {
+    const list = selectedTracks
+    if (!list.length) return
+    const makeFav = !selectedAllFav
+    list.forEach(t => { if (!!t.favorite !== makeFav) toggleFav(t.id) })
+    flash(makeFav ? `Added ${list.length} ${list.length === 1 ? 'song' : 'songs'} to favourites.` : `Removed ${list.length} ${list.length === 1 ? 'song' : 'songs'} from favourites.`)
+  }
+  const deleteSelected = async () => {
+    const list = [...selectedTracks]
+    if (!list.length) return
+    setDeleteBusy(true)
+    const failed: string[] = []
+    let deleted = 0
+    for (const t of list) {
+      if (t.uri && nativeFilesAvailable()) {
+        const res = await nativeFileAction('delete', { uri: t.uri })
+        if (!res.ok) { failed.push(t.id); continue }
+      }
+      removeTrack(t.id)
+      deleted++
+    }
+    setDeleteBusy(false)
+    setDelOpen(false)
+    if (failed.length) {
+      setSelectedIds(new Set(failed))
+      flash(`${deleted} deleted. ${failed.length} could not be deleted: Android denied permission or the file is protected.`)
+    } else {
+      flash(`Deleted ${deleted} ${deleted === 1 ? 'song' : 'songs'}.`)
+      cancelSelection()
+    }
+  }
 
   return (
     <div className="fade-in">
       <div className="section-header" style={{ flexWrap: 'wrap', gap: 8 }}>
         <h2 className="section-title" style={{ marginRight: 'auto' }}>Music Library</h2>
+        {!selectMode && tracks.length > 0 && <button className="btn btn-ghost" onClick={() => { setSelectMode(true); setSelectedIds(new Set()) }}>Select</button>}
         <button className="btn btn-primary" onClick={() => fileRef.current?.click()}>
           <Upload size={16} /> Add music
         </button>
@@ -173,7 +286,14 @@ export default function Music() {
         </div>
       )}
 
-      {toast && <div style={{ fontSize: 12, color: 'var(--accent)', marginBottom: 8 }}>{toast}</div>}
+      {toast && <div style={{ fontSize: 12, color: 'var(--accent)', marginBottom: 8 }} role="status">{toast}</div>}
+
+      <BulkActionBar show={selectMode} count={selectedTracks.length} total={filtered.length} onSelectAll={selectAll} onCancel={cancelSelection}>
+        <button type="button" className="btn btn-ghost bulk-btn" onClick={() => void shareSelected()} disabled={busy}>{busy ? <Loader2 size={14} /> : <Share2 size={14} />} Share</button>
+        <button type="button" className="btn btn-ghost bulk-btn" onClick={() => setPlOpen(true)}><ListPlus size={14} /> Add to playlist</button>
+        <button type="button" className="btn btn-ghost bulk-btn" onClick={toggleFavSelected}><Heart size={14} fill={selectedAllFav ? 'currentColor' : 'none'} /> {selectedAllFav ? 'Remove from favourites' : 'Add to favourites'}</button>
+        <button type="button" className="btn btn-ghost bulk-btn" style={{ color: 'var(--danger)' }} onClick={() => setDelOpen(true)}><Trash2 size={14} /> Delete</button>
+      </BulkActionBar>
 
       {showGroups ? (
         groups.length === 0 ? (
@@ -254,13 +374,17 @@ export default function Music() {
           </div>
           <div className={layout === 'grid' ? 'grid' : ''}>
             {filtered.map(t => {
-              const ids = filtered.map(x => x.id)
               if (layout === 'grid') {
                 return (
-                  <div key={t.id} className="card media-card" onClick={() => playTrack(t.id, ids)} style={{ cursor: 'pointer' }}>
+                  <div key={t.id} className={'card media-card' + (selectMode ? ' selecting' : '') + (selectedIds.has(t.id) ? ' selected' : '')}
+                    onClick={() => onItemClick(t, filtered)}
+                    onPointerDown={e => startSelectHold(e, t.id)} onPointerUp={cancelSelectHold} onPointerLeave={cancelSelectHold} onPointerCancel={cancelSelectHold} onPointerMove={cancelSelectHold}
+                    onContextMenu={e => { e.preventDefault(); cancelSelectHold(); enterSelect(t.id) }}
+                    style={{ cursor: 'pointer' }}>
                     <div className="media-thumb" style={{ position: 'relative' }}>
                       <Cover src={t.cover} alt={t.name + ' artwork'} />
                       <div className="play-overlay"><Play size={28} color="white" /></div>
+                      {(selectMode || selectedIds.has(t.id)) && <SelectionCheck selected={selectedIds.has(t.id)} />}
                     </div>
                     <div className="media-info">
                       <div className="media-title" title={t.name}>{t.name}</div>
@@ -282,7 +406,12 @@ export default function Music() {
                 )
               }
               return (
-                <div key={t.id} className="list-row" onClick={() => playTrack(t.id, ids)} style={{ cursor: 'pointer' }}>
+                <div key={t.id} className={'list-row' + (selectMode ? ' selecting' : '') + (selectedIds.has(t.id) ? ' selected' : '')}
+                  onClick={() => onItemClick(t, filtered)}
+                  onPointerDown={e => startSelectHold(e, t.id)} onPointerUp={cancelSelectHold} onPointerLeave={cancelSelectHold} onPointerCancel={cancelSelectHold} onPointerMove={cancelSelectHold}
+                  onContextMenu={e => { e.preventDefault(); cancelSelectHold(); enterSelect(t.id) }}
+                  style={{ cursor: 'pointer' }}>
+                  {(selectMode || selectedIds.has(t.id)) && <SelectionCheck selected={selectedIds.has(t.id)} />}
                   <div className="thumb">
                     <Cover src={t.cover} alt={t.name + ' artwork'} />
                   </div>
@@ -308,6 +437,9 @@ export default function Music() {
           </div>
         </>
       )}
+
+      <AddToPlaylistDialog open={plOpen} playlists={playlists} count={selectedTracks.length} kind="songs" onClose={() => setPlOpen(false)} onPick={addSelectedToPlaylist} onCreate={createAndAddToPlaylist} />
+      <ConfirmDeleteDialog open={delOpen} count={selectedTracks.length} kind="songs" busy={deleteBusy} onCancel={() => setDelOpen(false)} onConfirm={() => void deleteSelected()} />
     </div>
   )
 }

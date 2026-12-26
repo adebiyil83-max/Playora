@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useStore } from '../store'
-import { formatBytes, formatTime } from '../utils/format'
+import { formatBytes, formatTime, formatDuration } from '../utils/format'
 import { searchLibrary, defaultFilters, type SearchFilters } from '../utils/search'
 import { Search as SearchIcon, Play, Music2, Video as VideoIcon, Heart, X, SlidersHorizontal } from 'lucide-react'
 
@@ -181,7 +181,7 @@ export default function Search() {
                     </div>
                     <div className="media-info">
                       <div className="media-title">{v.name}</div>
-                      <div className="media-sub">{[v.format ? v.format.toUpperCase() : null, v.size ? formatBytes(v.size) : null, v.duration ? formatTime(v.duration) : null].filter(Boolean).join(' · ') || 'Video'}</div>
+                      <div className="media-sub">{[v.format ? v.format.toUpperCase() : null, v.size ? formatBytes(v.size) : null, v.duration ? formatDuration(v.duration) : null].filter(Boolean).join(' · ') || 'Video'}</div>
                     </div>
                     <div className="row" style={{ padding: '0 8px 8px' }}>
                       <button className="btn-icon" onClick={e => { e.stopPropagation(); toggleFavVideo(v.id) }} style={{ color: v.favorite ? 'var(--danger)' : 'inherit' }} aria-label="Favourite">

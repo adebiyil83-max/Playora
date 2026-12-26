@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useStore } from '../store'
 import type { Track, VideoItem } from '../types'
-import { formatTime, formatBytes } from '../utils/format'
+import { formatTime, formatDuration, formatBytes } from '../utils/format'
 import { nativeFileAction, nativeFilesAvailable, shareMediaFile, mimeOfName } from '../utils/fileActions'
 import { seriesInfoOf, episodeLabel, videoCategoryOf } from '../utils/videoOrg'
 import {
@@ -116,7 +116,7 @@ export function VideoActionsMenu({ video, onToast, startOpen, hideTrigger, onDis
     if (!nativeFilesAvailable()) { setMsg('Video trimming is not available in the browser. Use the Android app build. On the web, the player has A-B Repeat, Zoom and screenshot tools.'); return }
     const start = Math.max(0, Number(trimStart) || 0)
     const end = Number(trimEnd) || 0
-    if (end <= start || (video.duration > 0 && end > video.duration + 0.5)) { setMsg(`Enter a valid end time after the start time${video.duration > 0 ? ' (video length ' + formatTime(video.duration) + ')' : ''}.`); return }
+    if (end <= start || (video.duration > 0 && end > video.duration + 0.5)) { setMsg(`Enter a valid end time after the start time${video.duration > 0 ? ' (video length ' + formatDuration(video.duration, 'long') + ')' : ''}.`); return }
     setBusy(true); setMsg('Trimming and saving a copy…')
     const res = await nativeFileAction('trim', { uri: video.uri, startMs: Math.round(start * 1000), endMs: Math.round(end * 1000), name: video.fileName || video.name })
     setBusy(false)
@@ -166,7 +166,7 @@ export function VideoActionsMenu({ video, onToast, startOpen, hideTrigger, onDis
               <div className="fa-row"><span>Folder</span><span>{video.folder || '—'}</span></div>
               <div className="fa-row"><span>Format</span><span>{(video.format || 'Unknown').toUpperCase()}{video.fileName && video.fileName.includes('.') ? ' (.' + video.fileName.split('.').pop() + ')' : ''}</span></div>
               <div className="fa-row"><span>Size</span><span>{video.size ? formatBytes(video.size) : 'Unknown'}</span></div>
-              <div className="fa-row"><span>Duration</span><span>{video.duration ? formatTime(video.duration) : 'Unknown'}</span></div>
+              <div className="fa-row"><span>Duration</span><span>{video.duration ? formatDuration(video.duration, 'long') : 'Unknown'}</span></div>
               <div className="fa-row"><span>Resolution</span><span>{video.width && video.height ? `${video.width}×${video.height}` : 'Unknown'}</span></div>
               <div className="fa-row"><span>Category</span><span>{CATEGORY_LABEL[videoCategoryOf(video)]}{series ? ' · ' + episodeLabel(video) : ''}</span></div>
               <div className="fa-row"><span>Added to PLAYORA</span><span>{video.addedAt ? new Date(video.addedAt).toLocaleString() : '—'}</span></div>

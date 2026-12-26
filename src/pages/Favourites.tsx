@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useStore } from '../store'
 import { Heart, Play, Video as VideoIcon, Music2 } from 'lucide-react'
 import Cover from '../components/Cover'
-import { formatTime } from '../utils/format'
+import { formatTime, formatDuration } from '../utils/format'
 
 type Tab = 'all' | 'music' | 'videos'
 
@@ -57,12 +57,12 @@ export default function Favourites() {
                 <div className="media-thumb vp-card-thumb" style={{ aspectRatio: '16/9' }}>
                   {v.thumbnail ? <img src={v.thumbnail} alt={v.name} loading="lazy" /> : <div className="thumb-fallback"><VideoIcon size={26} color="var(--accent)" /></div>}
                   <div className="play-overlay"><Play size={28} color="white" /></div>
-                  {v.duration > 0 && <span style={{ position: 'absolute', right: 6, bottom: 8, background: 'rgba(0,0,0,.78)', color: '#fff', fontSize: 11, padding: '1px 6px', borderRadius: 6 }}>{formatTime(v.duration)}</span>}
+                  {v.duration > 0 && <span style={{ position: 'absolute', right: 6, bottom: 8, background: 'rgba(0,0,0,.78)', color: '#fff', fontSize: 11, padding: '1px 6px', borderRadius: 6 }}>{formatDuration(v.duration)}</span>}
                 </div>
                 <div className="media-info row" style={{ alignItems: 'flex-start' }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div className="media-title">{v.name}</div>
-                    <div className="media-sub">{v.folder || 'Video'}{v.duration > 0 ? ' · ' + formatTime(v.duration) : ''}</div>
+                    <div className="media-sub">{v.folder || 'Video'}{v.duration > 0 ? ' · ' + formatDuration(v.duration) : ''}</div>
                   </div>
                   <button
                     type="button"

@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useStore } from '../store'
 import type { SeriesGroup } from '../utils/videoOrg'
 import { episodeLabel, seriesInfoOf } from '../utils/videoOrg'
-import { formatBytes, formatTime } from '../utils/format'
+import { formatBytes, formatDuration } from '../utils/format'
 import { nativeFileAction, nativeFilesAvailable, shareMediaFile, mimeOfName } from '../utils/fileActions'
 import {
   Share2, ListPlus, Heart, Pencil, Info, Trash2, X, Loader2, ChevronLeft, Check, Film,
@@ -241,7 +241,7 @@ export default function SeriesActionsMenu({ series, onDismiss, onToast }: {
             <div className="fa-row"><span>Seasons</span><span>{series.seasons.length} ({series.seasons.map(s => 'Season ' + s.season).join(', ')})</span></div>
             <div className="fa-row"><span>Episodes</span><span>{series.videos.length}</span></div>
             <div className="fa-row"><span>Watched</span><span>{series.watchedCount} of {series.videos.length}</span></div>
-            <div className="fa-row"><span>Total duration</span><span>{totalDuration > 0 ? formatTime(totalDuration) : 'Unknown'}</span></div>
+            <div className="fa-row"><span>Total duration</span><span>{totalDuration > 0 ? formatDuration(totalDuration, 'long') : 'Unknown'}</span></div>
             <div className="fa-row"><span>Storage size</span><span>{totalSize > 0 ? formatBytes(totalSize) + (unknownSizes ? ` + ${unknownSizes} unknown` : '') : 'Unknown'}</span></div>
             <div className="fa-row"><span>Folders</span><span>{folders.length ? folders.join(', ') : '—'}</span></div>
             <div className="fa-row"><span>Formats</span><span>{formats.length ? formats.join(', ') : 'Unknown'}</span></div>

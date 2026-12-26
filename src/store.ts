@@ -62,6 +62,7 @@ const defaultSettings: AppSettings = {
   subtitlePrefs: { fontSize: 18, position: 'bottom', background: false, color: '#ffffff', y: null },
   pauseMusicOnVideo: true,
   videoAudioOffsetMs: 0,
+  videoBrightnessManual: null,
   opensubtitlesApiKey: '',
   opensubtitlesUsername: '',
   opensubtitlesPassword: '',
@@ -298,6 +299,7 @@ export const useStore = create<AppState>()(
       }),
       removeVideo: (id) => set((s) => ({
         videos: s.videos.filter(v => v.id !== id),
+        playlists: s.playlists.map(p => ({ ...p, videoIds: (p.videoIds || []).filter(x => x !== id) })),
         collections: s.collections.map(c => ({ ...c, videoIds: c.videoIds.filter(x => x !== id) })),
         watchlist: s.watchlist.filter(w => w.videoId !== id),
         videoBookmarks: s.videoBookmarks.filter(b => b.videoId !== id),

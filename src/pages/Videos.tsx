@@ -1,20 +1,22 @@
 import { useRef, useState, useMemo, useEffect } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useStore } from '../store'
-import { formatTime } from '../utils/format'
+import { formatTime, formatDuration } from '../utils/format'
 import { addSessionRoot } from '../utils/device'
 import { nativeMediaSupported } from '../utils/nativeMedia'
 import {
   buildSeries, episodeLabel, nextEpisode, seriesInfoOf, videoCategoryOf,
 } from '../utils/videoOrg'
 import { VideoActionsMenu } from '../components/FileActions'
+import { BulkActionBar, AddToPlaylistDialog, ConfirmDeleteDialog, SelectionCheck } from '../components/BulkSelection'
+import { nativeFileAction, nativeFilesAvailable, shareMediaFiles, mimeOfName } from '../utils/fileActions'
 import VideoThumb from '../components/VideoThumb'
 import SeriesActionsMenu from '../components/SeriesActionsMenu'
 import type { VideoCategory, VideoItem } from '../types'
 import {
   Play, Heart, Trash2, Upload, Search, FolderOpen, ArrowLeft,
-  CheckCircle2, Circle, Clock, ListVideo, Tv, Layers, Film, Clapperboard, ShieldCheck,
-  LayoutGrid, List,
+  CheckCircle2, Circle, Clock, ListVideo, ListPlus, Tv, Layers, Film, Clapperboard, ShieldCheck,
+  LayoutGrid, List, Share2, Loader2,
 } from 'lucide-react'
 
 const VIDEO_LAYOUT_KEY = 'playora-video-layout'
@@ -67,6 +69,9 @@ export default function Videos() {
   const removeFromWatchlist = useStore(s => s.removeFromWatchlist)
   const addToCollection = useStore(s => s.addToCollection)
   const removeFromCollection = useStore(s => s.removeFromCollection)
+  const playlists = useStore(s => s.playlists)
+  const addVideoToPlaylist = useStore(s => s.addVideoToPlaylist)
+  const createPlaylist = useStore(s => s.createPlaylist)
   const playVideo = useStore(s => s.playVideo)
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -83,6 +88,15 @@ export default function Videos() {
   const [toAdd, setToAdd] = useState('')
   const [visibleLimit, setVisibleLimit] = useState(60)
   const [toast, setToast] = useState('')
+  const [selectMode, setSelectMode] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const [plOpen, setPlOpen] = useState(false)
+  const [delOpen, setDelOpen] = useState(false)
+  const [bulkBusy, setBulkBusy] = useState(false)
+  const [deleteBusy, setDeleteBusy] = useState(false)
+  const selHoldTimer = useRef<number | null>(null)
+  const selHoldFired = useRef(false)
+  useEffect(() => () => { if (selHoldTimer.current !== null) window.clearTimeout(selHoldTimer.current) }, [])
   const [seriesMenu, setSeriesMenu] = useState<string | null>(null)
   const [epMenu, setEpMenu] = useState<VideoItem | null>(null)
   const [layout, setLayoutState] = useState<LayoutMode>(() => readLayout())
@@ -208,10 +222,109 @@ export default function Videos() {
     folders: 'No folders yet. Add videos or connect a device folder in Settings → Device storage & files.',
   }
 
+  // ---- multi-selection: press and hold a video, then tap more videos ----
+  const canSelect = !showGroups && !(view === 'series' && drill) && !(view === 'collections' && drill)
+  const selectedVideos = useMemo(() => videos.filter(v => selectedIds.has(v.id)), [videos, selectedIds])
+  const cancelSelHold = () => {
+    if (selHoldTimer.current !== null) { window.clearTimeout(selHoldTimer.current); selHoldTimer.current = null }
+  }
+  const enterSelect = (id: string) => {
+    setSelectMode(true)
+    setSelectedIds(new Set([id]))
+  }
+  const startSelHold = (e: React.PointerEvent, id: string) => {
+    if ((e.target as HTMLElement).closest?.('button, a, select, input')) return
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    if (selHoldTimer.current !== null) window.clearTimeout(selHoldTimer.current)
+    selHoldFired.current = false
+    selHoldTimer.current = window.setTimeout(() => {
+      selHoldTimer.current = null
+      selHoldFired.current = true
+      try { if (navigator.vibrate) navigator.vibrate(12) } catch { /* ignore */ }
+      enterSelect(id)
+    }, 500)
+  }
+  const toggleSelected = (id: string) => {
+    setSelectedIds(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id); else next.add(id)
+      return next
+    })
+  }
+  const cancelSelection = () => {
+    cancelSelHold()
+    selHoldFired.current = false
+    setSelectMode(false)
+    setSelectedIds(new Set())
+    setPlOpen(false)
+    setDelOpen(false)
+  }
+  const selectAll = () => setSelectedIds(new Set(filtered.map(v => v.id)))
+  const onVideoClick = (v: VideoItem) => {
+    if (selHoldFired.current) { selHoldFired.current = false; cancelSelHold(); return }
+    if (selectMode) { toggleSelected(v.id); return }
+    openVideo(v, filtered)
+  }
+  const shareSelected = async () => {
+    const list = selectedVideos
+    if (!list.length) return
+    setBulkBusy(true)
+    const msg = await shareMediaFiles(list.map(v => ({ uri: v.uri, url: v.url, name: v.fileName || v.name, mime: mimeOfName(v.fileName || v.name, 'video') })))
+    setBulkBusy(false)
+    if (msg) setToast(msg)
+  }
+  const addSelectedToPlaylist = (playlistId: string) => {
+    const list = selectedVideos
+    list.forEach(v => addVideoToPlaylist(playlistId, v.id))
+    const p = playlists.find(x => x.id === playlistId)
+    setPlOpen(false)
+    setToast(`Added ${list.length} ${list.length === 1 ? 'video' : 'videos'} to ${p?.name || 'playlist'}.`)
+  }
+  const createAndAddVideoToPlaylist = (name: string) => {
+    const id = createPlaylist(name)
+    const list = selectedVideos
+    list.forEach(v => addVideoToPlaylist(id, v.id))
+    setPlOpen(false)
+    setToast(`Created playlist ${name} with ${list.length} ${list.length === 1 ? 'video' : 'videos'}.`)
+  }
+  const selectedAllFav = selectedVideos.length > 0 && selectedVideos.every(v => v.favorite)
+  const toggleFavSelected = () => {
+    const list = selectedVideos
+    if (!list.length) return
+    const makeFav = !selectedAllFav
+    list.forEach(v => { if (!!v.favorite !== makeFav) toggleFav(v.id) })
+    setToast(makeFav ? `Added ${list.length} ${list.length === 1 ? 'video' : 'videos'} to favourites.` : `Removed ${list.length} ${list.length === 1 ? 'video' : 'videos'} from favourites.`)
+  }
+  const deleteSelected = async () => {
+    const list = [...selectedVideos]
+    if (!list.length) return
+    setDeleteBusy(true)
+    const failed: string[] = []
+    let deleted = 0
+    for (const v of list) {
+      if (v.uri && nativeFilesAvailable()) {
+        const res = await nativeFileAction('delete', { uri: v.uri })
+        if (!res.ok) { failed.push(v.id); continue }
+      }
+      removeVideo(v.id)
+      deleted++
+    }
+    setDeleteBusy(false)
+    setDelOpen(false)
+    if (failed.length) {
+      setSelectedIds(new Set(failed))
+      setToast(`${deleted} deleted. ${failed.length} could not be deleted: Android denied permission or the file is protected.`)
+    } else {
+      setToast(`Deleted ${deleted} ${deleted === 1 ? 'video' : 'videos'}.`)
+      cancelSelection()
+    }
+  }
+
   return (
     <div className="fade-in">
       <div className="section-header" style={{ flexWrap: 'wrap', gap: 8 }}>
         <h2 className="section-title" style={{ marginRight: 'auto' }}>Video Library</h2>
+        {canSelect && !selectMode && videos.length > 0 && <button className="btn btn-ghost" onClick={() => { setSelectMode(true); setSelectedIds(new Set()) }}>Select</button>}
         <button className="btn btn-primary" onClick={() => fileRef.current?.click()}>
           <Upload size={16} /> Add videos
         </button>
@@ -268,6 +381,13 @@ export default function Videos() {
       )}
 
       {toast && <div className="card" style={{ padding: 10, marginBottom: 12, fontSize: 13, color: 'var(--accent)' }} role="status">{toast}</div>}
+
+      <BulkActionBar show={selectMode && canSelect} count={selectedVideos.length} total={filtered.length} onSelectAll={selectAll} onCancel={cancelSelection}>
+        <button type="button" className="btn btn-ghost bulk-btn" onClick={() => void shareSelected()} disabled={bulkBusy}>{bulkBusy ? <Loader2 size={14} /> : <Share2 size={14} />} Share</button>
+        <button type="button" className="btn btn-ghost bulk-btn" onClick={() => setPlOpen(true)}><ListPlus size={14} /> Add to playlist</button>
+        <button type="button" className="btn btn-ghost bulk-btn" onClick={toggleFavSelected}><Heart size={14} fill={selectedAllFav ? 'currentColor' : 'none'} /> {selectedAllFav ? 'Remove from favourites' : 'Add to favourites'}</button>
+        <button type="button" className="btn btn-ghost bulk-btn" style={{ color: 'var(--danger)' }} onClick={() => setDelOpen(true)}><Trash2 size={14} /> Delete</button>
+      </BulkActionBar>
 
       {videos.length === 0 && (
         <div className="card" style={{ padding: 12, marginBottom: 12, fontSize: 13, color: 'var(--fg-muted)' }}>
@@ -421,7 +541,7 @@ export default function Videos() {
                       </div>
                       <div className="media-info" onClick={() => openVideo(v, filtered)}>
                         <div className="media-title">{v.name}</div>
-                        <div className="media-sub">{[v.duration > 0 ? formatTime(v.duration) : null, v.position > 2 ? 'Resume at ' + formatTime(v.position) : v.watched ? 'Completed' : 'Not started'].filter(Boolean).join(' • ')}</div>
+                        <div className="media-sub">{[v.duration > 0 ? formatDuration(v.duration) : null, v.position > 2 ? 'Resume at ' + formatTime(v.position) : v.watched ? 'Completed' : 'Not started'].filter(Boolean).join(' • ')}</div>
                       </div>
                       <div className="row" style={{ padding: '0 8px 8px' }}>
                         <button className="btn-icon" onClick={() => removeFromCollection(col.id, undefined, v.id)} title="Remove from collection" aria-label="Remove from collection"><Trash2 size={14} /></button>
@@ -459,7 +579,7 @@ export default function Videos() {
                         <VideoThumb video={v} size={26} />
                         <div className="play-overlay"><Play size={28} color="white" /></div>
                         {v.duration > 0 && (
-                          <span style={{ position: 'absolute', right: 6, bottom: 8, background: 'rgba(0,0,0,.78)', color: '#fff', fontSize: 11, padding: '1px 6px', borderRadius: 6 }}>{formatTime(v.duration)}</span>
+                          <span style={{ position: 'absolute', right: 6, bottom: 8, background: 'rgba(0,0,0,.78)', color: '#fff', fontSize: 11, padding: '1px 6px', borderRadius: 6 }}>{formatDuration(v.duration)}</span>
                         )}
                         {v.watched && (
                           <span style={{ position: 'absolute', left: 6, top: 6, background: 'var(--accent)', color: 'var(--accent-ink)', fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 6 }}>Watched</span>
@@ -500,7 +620,7 @@ export default function Videos() {
                         {info?.episodeTitle ? <span style={{ fontWeight: 400, color: 'var(--fg-muted)' }}> · {info.episodeTitle}</span> : (!info ? episodeLabel(v) : null)}
                       </div>
                       <div style={{ fontSize: 11, color: 'var(--fg-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {v.duration ? formatTime(v.duration) : 'Duration unknown'}
+                        {v.duration ? formatDuration(v.duration) : 'Duration unknown'}
                         {v.position > 2 && !v.watched ? ` · Resume at ${formatTime(v.position)}` : ''}
                         {v.watched ? ' · Watched' : ''}
                       </div>
@@ -539,15 +659,20 @@ export default function Videos() {
           {filtered.slice(0, visibleLimit).map(v => {
             const cat = videoCategoryOf(v)
             const info = seriesInfoOf(v)
-            const sub = [v.duration > 0 ? formatTime(v.duration) : null, v.width && v.height ? `${v.width}×${v.height}` : null, v.format ? v.format.toUpperCase() : null].filter(Boolean).join(' • ') || 'Video'
+            const sub = [v.duration > 0 ? formatDuration(v.duration) : null, v.width && v.height ? `${v.width}×${v.height}` : null, v.format ? v.format.toUpperCase() : null].filter(Boolean).join(' • ') || 'Video'
             const state = v.watched ? 'Completed' : v.position > 2 ? `Resume at ${formatTime(v.position)}` + (v.duration > 0 ? ' · ' + Math.round((v.position / v.duration) * 100) + '% watched' : '') : v.lastWatchedAt ? 'Last watched: not started' : 'Not started'
             if (layout === 'list') {
               return (
-                <div key={v.id} className="list-row" onClick={() => openVideo(v, filtered)} style={{ cursor: 'pointer', touchAction: 'pan-y' }}>
+                <div key={v.id} className={'list-row' + (selectMode ? ' selecting' : '') + (selectedIds.has(v.id) ? ' selected' : '')}
+                  onClick={() => onVideoClick(v)}
+                  onPointerDown={e => startSelHold(e, v.id)} onPointerUp={cancelSelHold} onPointerLeave={cancelSelHold} onPointerCancel={cancelSelHold} onPointerMove={cancelSelHold}
+                  onContextMenu={e => { e.preventDefault(); cancelSelHold(); enterSelect(v.id) }}
+                  style={{ cursor: 'pointer', touchAction: 'pan-y' }}>
+                  {(selectMode || selectedIds.has(v.id)) && <SelectionCheck selected={selectedIds.has(v.id)} />}
                   <div className="thumb" style={{ width: 96, height: 54, position: 'relative', flexShrink: 0 }}>
                     <VideoThumb video={v} size={18} />
                     {v.duration > 0 && (
-                      <span style={{ position: 'absolute', right: 3, bottom: 3, background: 'rgba(0,0,0,.75)', color: '#fff', fontSize: 9.5, padding: '1px 4px', borderRadius: 4 }}>{formatTime(v.duration)}</span>
+                      <span style={{ position: 'absolute', right: 3, bottom: 3, background: 'rgba(0,0,0,.75)', color: '#fff', fontSize: 9.5, padding: '1px 4px', borderRadius: 4 }}>{formatDuration(v.duration)}</span>
                     )}
                     {v.isPrivate && <span className="private-badge"><ShieldCheck size={10} /> Private</span>}
                     <span className="vp-card-progress"><span style={{ width: (v.watched ? 100 : v.duration > 0 ? Math.min(100, (v.position / v.duration) * 100) : 0) + '%' }} /></span>
@@ -579,12 +704,17 @@ export default function Videos() {
               )
             }
             return (
-              <div key={v.id} className="card media-card" onClick={() => openVideo(v, filtered)} style={{ cursor: 'pointer' }}>
+              <div key={v.id} className={'card media-card' + (selectMode ? ' selecting' : '') + (selectedIds.has(v.id) ? ' selected' : '')}
+                onClick={() => onVideoClick(v)}
+                onPointerDown={e => startSelHold(e, v.id)} onPointerUp={cancelSelHold} onPointerLeave={cancelSelHold} onPointerCancel={cancelSelHold} onPointerMove={cancelSelHold}
+                onContextMenu={e => { e.preventDefault(); cancelSelHold(); enterSelect(v.id) }}
+                style={{ cursor: 'pointer' }}>
                 <div className="media-thumb vp-card-thumb" style={{ aspectRatio: '16/9', position: 'relative' }}>
                   <VideoThumb video={v} showFormat size={26} />
                   <div className="play-overlay"><Play size={28} color="white" /></div>
+                  {(selectMode || selectedIds.has(v.id)) && <SelectionCheck selected={selectedIds.has(v.id)} />}
                   {v.duration > 0 && (
-                    <span style={{ position: 'absolute', right: 6, bottom: 8, background: 'rgba(0,0,0,.78)', color: '#fff', fontSize: 11, padding: '1px 6px', borderRadius: 6 }}>{formatTime(v.duration)}</span>
+                    <span style={{ position: 'absolute', right: 6, bottom: 8, background: 'rgba(0,0,0,.78)', color: '#fff', fontSize: 11, padding: '1px 6px', borderRadius: 6 }}>{formatDuration(v.duration)}</span>
                   )}
                   {v.isPrivate && (
                     <span className="private-badge"><ShieldCheck size={11} /> Private</span>
@@ -600,7 +730,7 @@ export default function Videos() {
                 <div className="media-info">
                   <div className="media-title" title={v.name}>{v.name}</div>
                   <div className="media-sub">
-                    {[v.duration > 0 ? formatTime(v.duration) : null, v.width && v.height ? `${v.width}×${v.height}` : null, v.format ? v.format.toUpperCase() : null].filter(Boolean).join(' • ') || 'Video'}
+                    {[v.duration > 0 ? formatDuration(v.duration) : null, v.width && v.height ? `${v.width}×${v.height}` : null, v.format ? v.format.toUpperCase() : null].filter(Boolean).join(' • ') || 'Video'}
                   </div>
                   <div className="media-sub">
                     {v.watched ? 'Completed' : v.position > 2 ? `Resume at ${formatTime(v.position)}` + (v.duration > 0 ? ' · ' + Math.round((v.position / v.duration) * 100) + '% watched' : '') : v.lastWatchedAt ? 'Last watched: not started' : 'Not started'}
@@ -659,6 +789,8 @@ export default function Videos() {
       {epMenu && (
         <VideoActionsMenu key={epMenu.id} video={epMenu} startOpen hideTrigger onDismiss={() => setEpMenu(null)} onToast={m => setToast(m)} />
       )}
+      <AddToPlaylistDialog open={plOpen} playlists={playlists} count={selectedVideos.length} kind="videos" onClose={() => setPlOpen(false)} onPick={addSelectedToPlaylist} onCreate={createAndAddVideoToPlaylist} />
+      <ConfirmDeleteDialog open={delOpen} count={selectedVideos.length} kind="videos" busy={deleteBusy} onCancel={() => setDelOpen(false)} onConfirm={() => void deleteSelected()} />
     </div>
   )
 }

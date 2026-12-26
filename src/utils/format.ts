@@ -1,8 +1,26 @@
-export function formatTime(sec: number): string {
+export function formatTime(sec: number, forceHours = false): string {
   if (!isFinite(sec) || sec < 0) sec = 0
-  const m = Math.floor(sec / 60)
+  const h = Math.floor(sec / 3600)
+  const m = Math.floor((sec % 3600) / 60)
   const s = Math.floor(sec % 60)
+  if (h > 0 || forceHours) return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
   return `${m}:${s.toString().padStart(2, '0')}`
+}
+/** Duration for display (not a timestamp). Compact: "1h 10m", "2h 20m", "45m". Long: "1 hour 10 minutes". */
+export function formatDuration(sec: number, style: 'compact' | 'long' = 'compact'): string {
+  if (!isFinite(sec) || sec <= 0) return style === 'long' ? '0 minutes' : '0m'
+  const totalMin = Math.max(1, Math.round(sec / 60))
+  const h = Math.floor(totalMin / 60)
+  const m = totalMin % 60
+  if (style === 'compact') {
+    if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`
+    return `${totalMin}m`
+  }
+  if (h > 0) {
+    const hs = `${h} ${h === 1 ? 'hour' : 'hours'}`
+    return m > 0 ? `${hs} ${m} ${m === 1 ? 'minute' : 'minutes'}` : hs
+  }
+  return `${totalMin} ${totalMin === 1 ? 'minute' : 'minutes'}`
 }
 export function formatBytes(b: number): string {
   if (b < 1024) return b + ' B'

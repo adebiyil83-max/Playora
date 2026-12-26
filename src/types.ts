@@ -269,6 +269,8 @@ export interface AppSettings {
   /** Pause music when a video starts playing (audio focus). */
   pauseMusicOnVideo: boolean
   videoAudioOffsetMs: number
+  /** Saved manual video brightness 0..1. null = follow the phone's system brightness. */
+  videoBrightnessManual: number | null
   /** Legacy field, cleared on load. The OpenSubtitles API key lives only on the PLAYORA subtitle server. */
   opensubtitlesApiKey: string
   /** Optional OpenSubtitles account. Used for the account download quota. Stored on this device only. */

@@ -2028,6 +2028,7 @@ public class MainActivity extends AppCompatActivity {
             JSONObject p = new JSONObject(payloadJson == null || payloadJson.isEmpty() ? "{}" : payloadJson);
             String action = p.optString("action", "");
             if ("share".equals(action)) return actionShare(p);
+            if ("shareMultiple".equals(action)) return actionShareMultiple(p);
             if ("delete".equals(action)) return actionDelete(p);
             if ("rename".equals(action)) return actionRename(p);
             if ("private".equals(action)) return actionPrivate(p);
@@ -2060,6 +2061,57 @@ public class MainActivity extends AppCompatActivity {
             }
         });
         return fileJson(true, null, name, "Share sheet opened.", null, null);
+    }
+
+    /** Share several selected files at once with Android's native multi-file share sheet. */
+    private String actionShareMultiple(JSONObject p) {
+        try {
+            JSONArray arr = p.optJSONArray("items");
+            ArrayList<Uri> uris = new ArrayList<>();
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject it = arr.optJSONObject(i);
+                    if (it == null) continue;
+                    String us = it.optString("uri", "");
+                    if (us.isEmpty()) continue;
+                    try { uris.add(Uri.parse(us)); } catch (Throwable t) { }
+                }
+            }
+            if (uris.isEmpty()) return fileJson(false, "No files to share.", null, null, null, null);
+            String mime = p.optString("mime", "");
+            if (mime.isEmpty()) { try { mime = getContentResolver().getType(uris.get(0)); } catch (Throwable t) { mime = ""; } }
+            final String mimeFinal = (mime == null || mime.isEmpty()) ? "*/*" : mime;
+            final int count = uris.size();
+            final String subject = p.optString("name", count + " files");
+            if (count == 1) {
+                final Uri one = uris.get(0);
+                runOnUiThread(() -> {
+                    try {
+                        Intent send = new Intent(Intent.ACTION_SEND);
+                        send.setType(mimeFinal);
+                        send.putExtra(Intent.EXTRA_STREAM, one);
+                        send.putExtra(Intent.EXTRA_SUBJECT, subject);
+                        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        startActivity(Intent.createChooser(send, "Share " + subject));
+                    } catch (Throwable t) { Log.w(TAG, "share failed", t); }
+                });
+                return fileJson(true, null, subject, "Share sheet opened.", null, null);
+            }
+            final ArrayList<Uri> list = uris;
+            runOnUiThread(() -> {
+                try {
+                    Intent send = new Intent(Intent.ACTION_SEND_MULTIPLE);
+                    send.setType(mimeFinal);
+                    send.putParcelableArrayListExtra(Intent.EXTRA_STREAM, list);
+                    send.putExtra(Intent.EXTRA_SUBJECT, subject);
+                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(Intent.createChooser(send, "Share " + count + " files"));
+                } catch (Throwable t) { Log.w(TAG, "multi share failed", t); }
+            });
+            return fileJson(true, null, subject, "Share sheet opened.", null, null);
+        } catch (Throwable t) {
+            return fileJson(false, "Android could not share these files: " + t.getMessage(), null, null, null, null);
+        }
     }
 
     private String actionDelete(JSONObject p) {
@@ -2736,8 +2788,9 @@ public class MainActivity extends AppCompatActivity {
     private void applyVideoEdgeToEdge(final boolean on) {
         runOnUiThread(() -> {
             try {
+                boolean wasEdge = edgeToEdgeVideo;
                 edgeToEdgeVideo = on;
-                if (on) videoStatusBarVisible = true;
+                if (on && !wasEdge) videoStatusBarVisible = true;
                 Window window = getWindow();
                 View decor = window.getDecorView();
                 if (on) immersiveMode = false;
@@ -2759,15 +2812,18 @@ public class MainActivity extends AppCompatActivity {
                         window.setAttributes(lp);
                     }
                     if (Build.VERSION.SDK_INT < 30) {
-                        decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        int base = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                                 | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+                                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+                        decor.setSystemUiVisibility(videoStatusBarVisible ? base
+                                : (base | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION));
                     }
                     if (controller != null) {
                         controller.setAppearanceLightStatusBars(false);
                         controller.setAppearanceLightNavigationBars(false);
                         controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                        controller.show(WindowInsetsCompat.Type.systemBars());
+                        if (videoStatusBarVisible) controller.show(WindowInsetsCompat.Type.systemBars());
+                        else controller.hide(WindowInsetsCompat.Type.systemBars());
                     }
                 } else {
                     if (controller != null) {
@@ -2801,8 +2857,9 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /**
-     * Shows or hides the Android status bar over the video. The window keeps its edge-to-edge
-     * layout in both cases, so the movie never moves or shrinks. The navigation bar stays.
+     * Shows or hides BOTH Android system bars over the video (status bar and bottom navigation
+     * bar) as one visibility state with the player controls. The window keeps its edge-to-edge
+     * layout in both cases, so the movie never moves, shrinks or gets black strips.
      */
     private void applyVideoStatusBarVisible(final boolean visible) {
         runOnUiThread(() -> {
@@ -2813,21 +2870,24 @@ public class MainActivity extends AppCompatActivity {
                 View decor = window.getDecorView();
                 WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, decor);
                 window.setStatusBarColor(Color.TRANSPARENT);
+                window.setNavigationBarColor(Color.TRANSPARENT);
                 if (controller != null) {
                     controller.setAppearanceLightStatusBars(false);
+                    controller.setAppearanceLightNavigationBars(false);
                     controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
                     if (visible) {
-                        controller.show(WindowInsetsCompat.Type.statusBars());
+                        controller.show(WindowInsetsCompat.Type.systemBars());
                     } else {
-                        controller.hide(WindowInsetsCompat.Type.statusBars());
+                        controller.hide(WindowInsetsCompat.Type.systemBars());
                     }
                 }
                 if (Build.VERSION.SDK_INT < 30) {
                     int base = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
-                    decor.setSystemUiVisibility(visible ? base : (base | View.SYSTEM_UI_FLAG_FULLSCREEN));
+                    decor.setSystemUiVisibility(visible ? base
+                            : (base | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION));
                 }
                 decor.postDelayed(this::emitInsetsToWeb, 80);
-                Log.i(TAG, "videoStatusBarVisible=" + visible);
+                Log.i(TAG, "videoSystemBarsVisible=" + visible);
             } catch (Throwable t) {
                 Log.w(TAG, "applyVideoStatusBarVisible failed", t);
             }
@@ -2875,11 +2935,9 @@ public class MainActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         if (edgeToEdgeVideo) {
+            final boolean showBars = videoStatusBarVisible;
             applyVideoEdgeToEdge(true);
-            if (!videoStatusBarVisible) {
-                Window w = getWindow();
-                w.getDecorView().postDelayed(() -> applyVideoStatusBarVisible(false), 120);
-            }
+            getWindow().getDecorView().postDelayed(() -> applyVideoStatusBarVisible(showBars), 120);
         }
         else if (immersiveMode) applyImmersive(true);
     }
@@ -2889,11 +2947,9 @@ public class MainActivity extends AppCompatActivity {
         super.onWindowFocusChanged(hasFocus);
         // Android may show the bars again after a dialog or a return from the background.
         if (hasFocus && edgeToEdgeVideo) {
-            final boolean wantStatusBar = videoStatusBarVisible;
+            final boolean wantBars = videoStatusBarVisible;
             applyVideoEdgeToEdge(true);
-            if (!wantStatusBar) {
-                getWindow().getDecorView().postDelayed(() -> applyVideoStatusBarVisible(false), 120);
-            }
+            getWindow().getDecorView().postDelayed(() -> applyVideoStatusBarVisible(wantBars), 120);
         }
         // Android shows the bars again after a dialog or a return from the background. Hide them again.
         if (hasFocus && immersiveMode) {
