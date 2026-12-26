@@ -123,6 +123,8 @@ export interface PlayoraNativeBridge {
   updateMediaSessionFull?: (payloadJson: string) => void
   /** Android: file actions (share, delete, rename, private folder, convert audio, trim, tags). Answer goes to window.__playoraFileResult. */
   startFileAction?: (payloadJson: string, requestId: string) => void
+  /** Android: ask a running file action (Convert to MP3) to stop safely. */
+  cancelFileAction?: (requestId: string) => void
 }
 
 export function getNative(): PlayoraNativeBridge | null {

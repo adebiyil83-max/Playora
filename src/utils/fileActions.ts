@@ -7,15 +7,48 @@ import { getNative, isNative } from './native'
 export interface FileActionResult {
   ok: boolean
   error?: string
+  cancelled?: boolean
   name?: string
   url?: string
   path?: string
   message?: string
   mime?: string
+  /** Saved MP3 details returned by Convert to MP3. */
+  uri?: string
+  mediaId?: string
+  fileId?: string
+  title?: string
+  artist?: string
+  album?: string
+  duration?: number
+  size?: number
+  lastModified?: number
+  format?: string
+  bitrate?: number
+}
+
+export type FileActionProgress = (percent: number, stage: string) => void
+
+export interface FileActionHandle {
+  promise: Promise<FileActionResult>
+  /** Ask Android to stop the action safely. The promise then resolves with cancelled: true. */
+  cancel: () => void
 }
 
 let seq = 0
 const waiters = new Map<string, (r: FileActionResult | null) => void>()
+const progressWaiters = new Map<string, FileActionProgress>()
+
+function ensureProgressCallback() {
+  const w = window as any
+  if (typeof w.__playoraFileProgress !== 'function') {
+    w.__playoraFileProgress = (id: string, percent: number, stage?: string) => {
+      const fn = progressWaiters.get(id)
+      if (!fn) return
+      try { fn(Number(percent), typeof stage === 'string' ? stage : '') } catch { /* ignore */ }
+    }
+  }
+}
 
 function ensureCallback() {
   const w = window as any
@@ -40,31 +73,59 @@ export function nativeFilesAvailable(): boolean {
   return !!n && typeof n.startFileAction === 'function' && isNative()
 }
 
-/** Run one native file action. Returns { ok: false, error } on the web or on failure. */
-export async function nativeFileAction(action: string, payload: Record<string, unknown> = {}): Promise<FileActionResult> {
+/**
+ * Run one native file action with optional live progress and a cancel handle.
+ * Progress arrives from Android at window.__playoraFileProgress(requestId, percent, stage).
+ */
+export function startFileActionWithProgress(
+  action: string,
+  payload: Record<string, unknown> = {},
+  onProgress?: FileActionProgress,
+  timeoutMs = 180000,
+): FileActionHandle {
   const n = getNative()
   if (!n || typeof n.startFileAction !== 'function') {
-    return { ok: false, error: 'This action needs the Android app. It is not available in the browser.' }
+    return {
+      promise: Promise.resolve({ ok: false, error: 'This action needs the Android app. It is not available in the browser.' }),
+      cancel: () => { /* nothing to cancel */ },
+    }
   }
   ensureCallback()
+  ensureProgressCallback()
   const id = 'f-' + (++seq) + '-' + Date.now()
-  return new Promise<FileActionResult>((resolve) => {
+  let cancelRequested = false
+  const promise = new Promise<FileActionResult>((resolve) => {
     let done = false
     const finish = (r: FileActionResult | null) => {
       if (done) return
       done = true
       window.clearTimeout(timer)
       waiters.delete(id)
+      progressWaiters.delete(id)
       resolve(r || { ok: false, error: 'The file action failed.' })
     }
-    const timer = window.setTimeout(() => finish({ ok: false, error: 'The file action took too long.' }), 180000)
+    const timer = window.setTimeout(() => finish({ ok: false, error: 'The file action took too long.' }), timeoutMs)
     waiters.set(id, finish)
+    if (onProgress) progressWaiters.set(id, onProgress)
     try {
       n.startFileAction!(JSON.stringify({ action, ...payload }), id)
     } catch (e: any) {
       finish({ ok: false, error: e?.message || 'The file action failed.' })
     }
   })
+  const cancel = () => {
+    if (cancelRequested) return
+    cancelRequested = true
+    try {
+      if (typeof n.cancelFileAction === 'function') n.cancelFileAction(id)
+    } catch { /* ignore */ }
+  }
+  return { promise, cancel }
+}
+
+/** Run one native file action. Returns { ok: false, error } on the web or on failure. */
+export async function nativeFileAction(action: string, payload: Record<string, unknown> = {}, timeoutMs = 180000): Promise<FileActionResult> {
+  return startFileActionWithProgress(action, payload, undefined, timeoutMs).promise
 }
 
 export function mimeOfName(name: string, kind: 'audio' | 'video' | 'subtitle' = 'video'): string {

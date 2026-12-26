@@ -1,0 +1,16 @@
+PLAYORA uses Jump3r 1.0.5 for MP3 encoding (Convert to MP3).
+
+Jump3r is a pure-Java port of the LAME MP3 encoder.
+Copyright (c) Ken Handel, Vadym Vikulin, Hanns Holger Rutz and LAME contributors.
+License: GNU Lesser General Public License, version 2.1 or later (LGPL-2.1-or-later).
+
+The unmodified library, its source code and license are published on Maven Central:
+  https://repo1.maven.org/maven2/de/sciss/jump3r/1.0.5/
+  jump3r-1.0.5.jar
+  jump3r-1.0.5-sources.jar
+
+The full LGPL 2.1 license text is in this folder (LGPL-2.1.txt).
+
+PLAYORA wires the Jump3r encoder modules directly (the desktop javax.sound front end is
+not used, because Android has no javax.sound). This is how the library is used unmodified
+on Android.

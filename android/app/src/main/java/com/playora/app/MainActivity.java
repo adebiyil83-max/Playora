@@ -24,6 +24,8 @@ import android.media.MediaExtractor;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaMuxer;
 import android.media.MediaFormat;
+import android.media.MediaScannerConnection;
+import android.os.Environment;
 import android.util.LruCache;
 import java.security.MessageDigest;
 import android.util.Rational;
@@ -82,6 +84,7 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.FileInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
@@ -100,7 +103,9 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -238,6 +243,14 @@ public class MainActivity extends AppCompatActivity {
         t.setDaemon(true);
         return t;
     });
+    // Audio conversion runs on its own worker so a long MP3 encode never blocks scans or thumbnails.
+    private final ExecutorService convertPool = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "playora-convert");
+        t.setDaemon(true);
+        return t;
+    });
+    // One cancel flag per running file action (used by Convert to MP3).
+    private final ConcurrentHashMap<String, AtomicBoolean> fileActionCancels = new ConcurrentHashMap<>();
 
     // Loopback HTTP server that streams content:// media to the WebView with Range support.
     private int mediaPort = 0;
@@ -1425,7 +1438,14 @@ public class MainActivity extends AppCompatActivity {
                                     MediaStore.Audio.Media.DATA,
                                     MediaStore.Audio.Media.MIME_TYPE
                             };
+                            // Include music files in Music/ even if Android did not flag them as music
+                            // (for example an MP3 that PLAYORA just converted into Music/PLAYORA).
                             String selection = MediaStore.Audio.Media.IS_MUSIC + " != 0";
+                            if (Build.VERSION.SDK_INT >= 29) {
+                                selection = "(" + selection + " OR " + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE 'Music/%')";
+                            } else {
+                                selection = "(" + selection + " OR " + MediaStore.MediaColumns.DATA + " LIKE '%/Music/%')";
+                            }
                             c = getContentResolver().query(collection, projection, selection, null, null);
                             if (c == null) {
                                 errors.put("Audio query returned no cursor on " + vol);
@@ -1978,24 +1998,45 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void startFileAction(final String payloadJson, final String requestId) {
             final String rid = requestId == null ? "" : requestId;
+            final AtomicBoolean cancel = new AtomicBoolean(false);
+            if (!rid.isEmpty()) fileActionCancels.put(rid, cancel);
+            String parsedAct = "";
+            try { parsedAct = new JSONObject(payloadJson == null || payloadJson.isEmpty() ? "{}" : payloadJson).optString("action", ""); } catch (Throwable ignored) { }
+            final String act = parsedAct;
+            final boolean convert = "convertAudio".equals(act);
             try {
-                bgPool.execute(() -> {
+                (convert ? convertPool : bgPool).execute(() -> {
                     String json;
                     try {
                         long t0 = System.currentTimeMillis();
-                        json = performFileAction(payloadJson);
-                        Log.i(TAG, "file action done in " + (System.currentTimeMillis() - t0) + " ms");
+                        json = performFileAction(payloadJson, rid, cancel);
+                        Log.i(TAG, "file action " + act + " done in " + (System.currentTimeMillis() - t0) + " ms");
                     } catch (Throwable t) {
                         Log.e(TAG, "file action failed", t);
                         json = fileJson(false, t.getClass().getSimpleName() + ": " + t.getMessage(), null, null, null, null);
+                    } finally {
+                        if (!rid.isEmpty()) fileActionCancels.remove(rid);
                     }
                     evalJs("window.__playoraFileResult && window.__playoraFileResult("
                             + JSONObject.quote(rid) + ", " + JSONObject.quote(json) + ")");
                 });
             } catch (Throwable t) {
+                if (!rid.isEmpty()) fileActionCancels.remove(rid);
                 Log.e(TAG, "could not start file action", t);
                 evalJs("window.__playoraFileResult && window.__playoraFileResult("
                         + JSONObject.quote(rid) + ", " + JSONObject.quote(fileJson(false, "busy", null, null, null, null)) + ")");
+            }
+        }
+
+        /** Ask a running file action (for example Convert to MP3) to stop safely. */
+        @JavascriptInterface
+        public void cancelFileAction(String requestId) {
+            try {
+                if (requestId == null) return;
+                AtomicBoolean flag = fileActionCancels.get(requestId);
+                if (flag != null) flag.set(true);
+            } catch (Throwable t) {
+                Log.w(TAG, "cancelFileAction failed", t);
             }
         }
     }
@@ -2023,7 +2064,7 @@ public class MainActivity extends AppCompatActivity {
         return n;
     }
 
-    private String performFileAction(String payloadJson) {
+    private String performFileAction(String payloadJson, String requestId, AtomicBoolean cancelFlag) {
         try {
             JSONObject p = new JSONObject(payloadJson == null || payloadJson.isEmpty() ? "{}" : payloadJson);
             String action = p.optString("action", "");
@@ -2032,7 +2073,7 @@ public class MainActivity extends AppCompatActivity {
             if ("delete".equals(action)) return actionDelete(p);
             if ("rename".equals(action)) return actionRename(p);
             if ("private".equals(action)) return actionPrivate(p);
-            if ("convertAudio".equals(action)) return actionConvertAudio(p);
+            if ("convertAudio".equals(action)) return actionConvertAudio(p, requestId, cancelFlag);
             if ("trim".equals(action)) return actionTrim(p);
             if ("metadata".equals(action)) return actionMetadata(p);
             return fileJson(false, "Unknown file action.", null, null, null, null);
@@ -2216,66 +2257,355 @@ public class MainActivity extends AppCompatActivity {
         return fileJson(true, null, dest.getName(), "Moved to private storage.", url, "PLAYORA private storage/" + dest.getName());
     }
 
-    private String actionConvertAudio(JSONObject p) {
-        Uri uri = Uri.parse(p.optString("uri", ""));
-        String raw = safeFileName(p.optString("name", ""), "audio.mp4");
+    /**
+     * Convert to MP3: decode the video's real audio stream, encode it to MP3 with Jump3r
+     * (LAME), verify the result, then save it into Music/PLAYORA (or Music / Downloads).
+     * Returns the new MediaStore item so PLAYORA Music shows it at once. The video is untouched.
+     */
+    private String actionConvertAudio(JSONObject p, String requestId, AtomicBoolean cancelFlag) {
+        Uri uri;
+        try { uri = Uri.parse(p.optString("uri", "")); } catch (Throwable t) { uri = null; }
+        if (uri == null || uri.toString().isEmpty()) {
+            return fileJson(false, "Convert needs a file from the device media library.", null, null, null, null);
+        }
+        String raw = safeFileName(p.optString("name", ""), "video.mp4");
         int dot = raw.lastIndexOf('.');
         String base = dot > 0 ? raw.substring(0, dot) : raw;
-        MediaExtractor ex = null;
-        MediaMuxer mux = null;
-        File tmp = null;
+        if (base.trim().isEmpty()) base = "audio";
+
+        // User file name, always saved with the real .mp3 extension.
+        String wanted = p.optString("outputName", "").trim();
+        if (wanted.isEmpty()) wanted = base + ".mp3";
+        wanted = safeFileName(wanted, base + ".mp3");
+        int wdot = wanted.lastIndexOf('.');
+        String outName = (wdot > 0 ? wanted.substring(0, wdot) : wanted) + ".mp3";
+
+        // Destination folder: only these shared folders are allowed.
+        String folder = p.optString("folder", "Music/PLAYORA");
+        if (!"Music".equals(folder) && !"Downloads".equals(folder) && !"Music/PLAYORA".equals(folder)) {
+            folder = "Music/PLAYORA";
+        }
+        int bitrate = p.optInt("bitrate", 192);
+        if (Build.VERSION.SDK_INT < 29 && !granted("android.permission.WRITE_EXTERNAL_STORAGE")) {
+            return fileJson(false, "PLAYORA needs storage permission to save audio on this Android version. Allow storage access in Settings and try again.", null, null, null, null);
+        }
+
+        // Tags: use the video's own tags when it has them, otherwise "Artist - Title" from the file name.
+        String title = "", artist = "", album = "";
+        MediaMetadataRetriever mmr = null;
         try {
-            ex = new MediaExtractor();
-            ex.setDataSource(this, uri, null);
-            int track = -1;
-            MediaFormat fmt = null;
-            for (int i = 0; i < ex.getTrackCount(); i++) {
-                MediaFormat f = ex.getTrackFormat(i);
-                String m = f.getString(MediaFormat.KEY_MIME);
-                if (m != null && m.startsWith("audio/")) { track = i; fmt = f; break; }
+            mmr = new MediaMetadataRetriever();
+            mmr.setDataSource(this, uri);
+            title = nonEmpty(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE));
+            artist = nonEmpty(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST));
+            album = nonEmpty(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM));
+        } catch (Throwable ignored) {
+        } finally {
+            try { if (mmr != null) mmr.release(); } catch (Throwable ignored) { }
+        }
+        String parsedTitle = base, parsedArtist = "";
+        int dash = base.indexOf(" - ");
+        if (dash > 0) {
+            parsedArtist = base.substring(0, dash).trim();
+            parsedTitle = base.substring(dash + 3).trim();
+        }
+        if (title.isEmpty()) title = parsedTitle.isEmpty() ? base : parsedTitle;
+        if (artist.isEmpty()) artist = parsedArtist.isEmpty() ? "Unknown Artist" : parsedArtist;
+        if (album.isEmpty()) album = "Unknown Album";
+
+        File tmp = new File(getCacheDir(), "playora-audio-" + System.currentTimeMillis() + "-" + (int) (Math.random() * 100000) + ".mp3");
+        sendFileProgress(requestId, 0, "Preparing…");
+        try {
+            final long[] lastPercent = { -2 };
+            Mp3Converter.Result result = Mp3Converter.convert(this, uri, tmp, bitrate, new Mp3Converter.Listener() {
+                @Override
+                public void onProgress(int percent, String stage) {
+                    if (percent == lastPercent[0]) return;
+                    lastPercent[0] = percent;
+                    sendFileProgress(requestId, percent, stage);
+                }
+
+                @Override
+                public boolean isCancelled() {
+                    return cancelFlag != null && cancelFlag.get();
+                }
+            });
+            if (cancelFlag != null && cancelFlag.get()) throw new Mp3Converter.CancelledException();
+
+            sendFileProgress(requestId, 99, "Saving to " + folder + "…");
+            JSONObject saved = saveMp3ToMediaStore(tmp, outName, folder, title, artist, album, result.durationMs, tmp.length());
+            if (cancelFlag != null && cancelFlag.get()) {
+                // Cancelled in the last moment: remove the just-saved library entry again.
+                try {
+                    String u = saved.optString("uri", "");
+                    if (!u.isEmpty()) getContentResolver().delete(Uri.parse(u), null, null);
+                } catch (Throwable ignored) { }
+                throw new Mp3Converter.CancelledException();
             }
-            if (track < 0 || fmt == null) { ex.release(); ex = null; return fileJson(false, "This video has no audio track.", null, null, null, null); }
-            String srcMime = fmt.getString(MediaFormat.KEY_MIME);
-            ex.selectTrack(track);
-            tmp = new File(getCacheDir(), "playora-audio-" + System.currentTimeMillis() + ".m4a");
-            mux = new MediaMuxer(tmp.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
-            int outTrack = mux.addTrack(fmt);
-            mux.start();
-            ByteBuffer buf = ByteBuffer.allocate(512 * 1024);
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            int count = 0;
-            while (true) {
-                int size = ex.readSampleData(buf, 0);
-                if (size < 0) break;
-                long time = ex.getSampleTime();
-                if (time < 0) break;
-                info.offset = 0; info.size = size; info.presentationTimeUs = time;
-                info.flags = (ex.getSampleFlags() & MediaExtractor.SAMPLE_FLAG_SYNC) != 0 ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
-                mux.writeSampleData(outTrack, buf, info);
-                count++;
-                if (!ex.advance()) break;
+            if (!saved.optBoolean("ok", false)) {
+                return fileJson(false, saved.optString("error", "Android could not save the MP3 file."), null, null, null, null);
             }
-            mux.stop();
-            mux.release();
-            mux = null;
-            ex.release();
-            ex = null;
-            if (count == 0) { tmp.delete(); return fileJson(false, "No audio data was found in this video.", null, null, null, null); }
-            String outName = base + ".m4a";
-            boolean saved = saveToMediaStore(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, outName, "audio/mp4", "Music/PLAYORA", tmp);
-            tmp.delete();
-            if (!saved) return fileJson(false, "Android could not save the audio file.", null, null, null, null);
-            String m = "audio/mpeg".equals(srcMime)
-                    ? "The video audio track is MP3. It was saved as " + outName + " in Music/PLAYORA."
-                    : "Audio extracted to " + outName + " in Music/PLAYORA. The audio was copied without re-encoding (" + (srcMime == null ? "original codec" : srcMime.replace("audio/", "").toUpperCase()) + ").";
-            return fileJson(true, null, outName, m, null, null);
+            sendFileProgress(requestId, 100, "Done");
+            JSONObject out = new JSONObject();
+            String finalName = saved.optString("name", outName);
+            out.put("ok", true);
+            out.put("name", finalName);
+            out.put("uri", saved.optString("uri", ""));
+            String url = mediaUrl(saved.optString("uri", ""));
+            if (url != null) out.put("url", url);
+            out.put("mediaId", saved.optString("mediaId", ""));
+            out.put("fileId", saved.optString("fileId", ""));
+            out.put("title", saved.optString("title", title));
+            out.put("artist", saved.optString("artist", artist));
+            out.put("album", saved.optString("album", album));
+            out.put("duration", saved.optDouble("duration", result.durationMs / 1000.0));
+            out.put("size", saved.optLong("size", tmp.length()));
+            out.put("path", saved.optString("path", folder + "/" + finalName));
+            out.put("lastModified", saved.optLong("lastModified", System.currentTimeMillis()));
+            out.put("format", "mp3");
+            out.put("mime", "audio/mpeg");
+            out.put("bitrate", result.bitrateKbps);
+            out.put("message", "Saved " + finalName + " in " + folder + " (" + result.bitrateKbps + " kbps MP3). It is now in PLAYORA Music. The original video is unchanged.");
+            return out.toString();
+        } catch (Mp3Converter.CancelledException ce) {
+            sendFileProgress(requestId, -1, "Cancelled");
+            JSONObject o = new JSONObject();
+            try {
+                o.put("ok", false);
+                o.put("cancelled", true);
+                o.put("error", "Conversion cancelled. No file was saved.");
+            } catch (Exception ignored) { }
+            return o.toString();
         } catch (Throwable t) {
             Log.e(TAG, "convert audio failed", t);
-            return fileJson(false, "Audio extraction failed: " + t.getMessage(), null, null, null, null);
+            String m = t.getMessage();
+            if (m == null || m.isEmpty()) m = t.getClass().getSimpleName();
+            return fileJson(false, "Conversion failed: " + m, null, null, null, null);
         } finally {
-            try { if (mux != null) { mux.stop(); mux.release(); } } catch (Throwable t) { }
-            try { if (ex != null) ex.release(); } catch (Throwable t) { }
-            try { if (tmp != null && tmp.exists()) tmp.delete(); } catch (Throwable t) { }
+            try { if (tmp.exists()) tmp.delete(); } catch (Throwable ignored) { }
+        }
+    }
+
+    private void sendFileProgress(String requestId, int percent, String stage) {
+        if (requestId == null || requestId.isEmpty()) return;
+        try {
+            evalJs("window.__playoraFileProgress && window.__playoraFileProgress("
+                    + JSONObject.quote(requestId) + ", " + percent + ", "
+                    + JSONObject.quote(stage == null ? "" : stage) + ")");
+        } catch (Throwable ignored) { }
+    }
+
+    private static String nonEmpty(String s) {
+        return s == null ? "" : s.trim();
+    }
+
+    /** Pick a display name that is not already in the audio library, so nothing is overwritten. */
+    private String uniqueAudioName(Uri collection, String wanted) {
+        String base = wanted;
+        if (base.toLowerCase(Locale.US).endsWith(".mp3")) base = base.substring(0, base.length() - 4);
+        for (int i = 0; i < 1000; i++) {
+            String name = i == 0 ? base + ".mp3" : base + " (" + (i + 1) + ").mp3";
+            Cursor c = null;
+            try {
+                c = getContentResolver().query(collection, new String[]{ MediaStore.Audio.Media._ID },
+                        MediaStore.Audio.Media.DISPLAY_NAME + "=?", new String[]{ name }, null);
+                if (c == null || !c.moveToFirst()) return name;
+            } catch (Throwable t) {
+                return name;
+            } finally {
+                try { if (c != null) c.close(); } catch (Throwable ignored) { }
+            }
+        }
+        return base + "-" + System.currentTimeMillis() + ".mp3";
+    }
+
+    private static File uniqueAudioFile(File dir, String wanted) {
+        String base = wanted;
+        if (base.toLowerCase(Locale.US).endsWith(".mp3")) base = base.substring(0, base.length() - 4);
+        File f = new File(dir, base + ".mp3");
+        for (int i = 2; f.exists() && i < 1000; i++) f = new File(dir, base + " (" + i + ").mp3");
+        return f;
+    }
+
+    /**
+     * Save a finished MP3 into the shared audio library and return its real MediaStore row.
+     * Android 10+: scoped storage through MediaStore with IS_PENDING, so no extra permission is
+     * needed. Android 7-9: write the file into Music/Downloads and add it with MediaScanner.
+     */
+    private JSONObject saveMp3ToMediaStore(File src, String requestedName, String folder, String title, String artist, String album, long durationMs, long sizeBytes) {
+        JSONObject out = new JSONObject();
+        ContentResolver cr = getContentResolver();
+        Uri savedUri = null;
+        String actualName = requestedName;
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                Uri collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                actualName = uniqueAudioName(collection, requestedName);
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.MediaColumns.DISPLAY_NAME, actualName);
+                cv.put(MediaStore.MediaColumns.MIME_TYPE, "audio/mpeg");
+                cv.put(MediaStore.MediaColumns.RELATIVE_PATH, folder + "/");
+                cv.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                cv.put(MediaStore.Audio.Media.TITLE, title);
+                cv.put(MediaStore.Audio.Media.ARTIST, artist);
+                cv.put(MediaStore.Audio.Media.ALBUM, album);
+                try { cv.put(MediaStore.Audio.Media.IS_MUSIC, 1); } catch (Throwable ignored) { }
+                Uri pending;
+                try {
+                    pending = cr.insert(collection, cv);
+                } catch (IllegalArgumentException iae) {
+                    // Some Android versions reject IS_MUSIC on insert.
+                    cv.remove(MediaStore.Audio.Media.IS_MUSIC);
+                    pending = cr.insert(collection, cv);
+                }
+                if (pending == null) {
+                    out.put("ok", false);
+                    out.put("error", "Android could not create the MP3 file in " + folder + ".");
+                    return out;
+                }
+                try (InputStream in = new FileInputStream(src); OutputStream os = cr.openOutputStream(pending, "w")) {
+                    if (os == null) throw new IOException("The audio file could not be opened for writing.");
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+                    os.flush();
+                } catch (Throwable t) {
+                    try { cr.delete(pending, null, null); } catch (Throwable ignored) { }
+                    out.put("ok", false);
+                    out.put("error", "The MP3 could not be written to " + folder + ": " + t.getMessage());
+                    return out;
+                }
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                cr.update(pending, done, null, null);
+                savedUri = pending;
+            } else {
+                File dir;
+                if ("Downloads".equals(folder)) dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                else if ("Music".equals(folder)) dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC);
+                else dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "PLAYORA");
+                if (!dir.exists() && !dir.mkdirs()) {
+                    out.put("ok", false);
+                    out.put("error", "PLAYORA could not create the folder " + folder + ".");
+                    return out;
+                }
+                File dest = uniqueAudioFile(dir, requestedName);
+                actualName = dest.getName();
+                try (InputStream in = new FileInputStream(src); OutputStream os = new FileOutputStream(dest)) {
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+                    os.flush();
+                } catch (Throwable t) {
+                    try { dest.delete(); } catch (Throwable ignored) { }
+                    out.put("ok", false);
+                    out.put("error", "The MP3 could not be written to " + folder + ": " + t.getMessage());
+                    return out;
+                }
+                final CountDownLatch latch = new CountDownLatch(1);
+                final Uri[] scanned = { null };
+                try {
+                    MediaScannerConnection.scanFile(this, new String[]{ dest.getAbsolutePath() }, new String[]{ "audio/mpeg" }, (path, uri) -> {
+                        scanned[0] = uri;
+                        latch.countDown();
+                    });
+                    latch.await(20, TimeUnit.SECONDS);
+                } catch (Throwable ignored) { }
+                savedUri = scanned[0];
+                if (savedUri == null) {
+                    try (Cursor c = cr.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, new String[]{ MediaStore.Audio.Media._ID },
+                            MediaStore.Audio.Media.DATA + "=?", new String[]{ dest.getAbsolutePath() }, null)) {
+                        if (c != null && c.moveToFirst()) savedUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, c.getLong(0));
+                    } catch (Throwable ignored) { }
+                }
+                if (savedUri == null) {
+                    try {
+                        ContentValues v = new ContentValues();
+                        v.put(MediaStore.Audio.Media.DATA, dest.getAbsolutePath());
+                        v.put(MediaStore.Audio.Media.DISPLAY_NAME, actualName);
+                        v.put(MediaStore.Audio.Media.MIME_TYPE, "audio/mpeg");
+                        v.put(MediaStore.Audio.Media.TITLE, title);
+                        v.put(MediaStore.Audio.Media.ARTIST, artist);
+                        v.put(MediaStore.Audio.Media.ALBUM, album);
+                        savedUri = cr.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, v);
+                    } catch (Throwable ignored) { }
+                } else {
+                    try {
+                        ContentValues v = new ContentValues();
+                        v.put(MediaStore.Audio.Media.TITLE, title);
+                        v.put(MediaStore.Audio.Media.ARTIST, artist);
+                        v.put(MediaStore.Audio.Media.ALBUM, album);
+                        cr.update(savedUri, v, null, null);
+                    } catch (Throwable ignored) { }
+                }
+                if (savedUri == null) {
+                    out.put("ok", false);
+                    out.put("error", "The MP3 was saved in " + folder + "/" + actualName + ", but Android did not add it to the media library.");
+                    return out;
+                }
+            }
+
+            // Read back the saved row, so PLAYORA gets the real MediaStore id, name and metadata.
+            long id = 0;
+            String name = actualName, t = title, a = artist, al = album, path = folder + "/" + actualName, mime = "audio/mpeg";
+            long durMs = durationMs, size = sizeBytes, modified = System.currentTimeMillis();
+            Cursor c = null;
+            try {
+                String[] cols = new String[]{
+                        MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.TITLE,
+                        MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.DURATION,
+                        MediaStore.Audio.Media.SIZE, MediaStore.Audio.Media.DATE_MODIFIED, MediaStore.Audio.Media.DATA,
+                        MediaStore.Audio.Media.MIME_TYPE
+                };
+                c = cr.query(savedUri, cols, null, null, null);
+                if (c != null && c.moveToFirst()) {
+                    long rowId = safeLong(c, c.getColumnIndex(MediaStore.Audio.Media._ID));
+                    if (rowId > 0) id = rowId;
+                    String dn = safeName(c, c.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME));
+                    if (!dn.isEmpty()) name = dn;
+                    String rt = safeName(c, c.getColumnIndex(MediaStore.Audio.Media.TITLE));
+                    if (!rt.isEmpty()) t = rt;
+                    String ra = safeName(c, c.getColumnIndex(MediaStore.Audio.Media.ARTIST));
+                    if (!ra.isEmpty()) a = ra;
+                    String ral = safeName(c, c.getColumnIndex(MediaStore.Audio.Media.ALBUM));
+                    if (!ral.isEmpty()) al = ral;
+                    long rd = safeLong(c, c.getColumnIndex(MediaStore.Audio.Media.DURATION));
+                    if (rd > 0) durMs = rd;
+                    long rs = safeLong(c, c.getColumnIndex(MediaStore.Audio.Media.SIZE));
+                    if (rs > 0) size = rs;
+                    long rm = safeLong(c, c.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED));
+                    if (rm > 0) modified = rm * 1000;
+                    String rp = safeName(c, c.getColumnIndex(MediaStore.Audio.Media.DATA));
+                    if (!rp.isEmpty()) path = rp;
+                    String rmi = safeName(c, c.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE));
+                    if (!rmi.isEmpty()) mime = rmi;
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                try { if (c != null) c.close(); } catch (Throwable ignored) { }
+            }
+            if (id <= 0) { try { id = ContentUris.parseId(savedUri); } catch (Throwable ignored) { } }
+            out.put("ok", true);
+            out.put("uri", savedUri.toString());
+            out.put("mediaId", id > 0 ? String.valueOf(id) : "");
+            out.put("fileId", id > 0 ? "native:" + id : "");
+            out.put("name", name);
+            out.put("title", t);
+            out.put("artist", a);
+            out.put("album", al);
+            out.put("duration", durMs / 1000.0);
+            out.put("size", size);
+            out.put("path", path);
+            out.put("lastModified", modified);
+            out.put("mime", mime);
+            return out;
+        } catch (Throwable t) {
+            Log.e(TAG, "save MP3 failed", t);
+            try {
+                out.put("ok", false);
+                out.put("error", "The MP3 could not be saved: " + t.getMessage());
+            } catch (Exception ignored) { }
+            return out;
         }
     }
 
@@ -2995,6 +3325,7 @@ public class MainActivity extends AppCompatActivity {
         if (current != null && current.get() == this) current = null;
         try { if (mediaSocket != null) mediaSocket.close(); } catch (Exception e) { }
         try { bgPool.shutdownNow(); } catch (Exception e) { }
+        try { convertPool.shutdownNow(); } catch (Exception e) { }
         if (webView != null) {
             webView.destroy();
             webView = null;

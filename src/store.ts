@@ -276,8 +276,11 @@ export const useStore = create<AppState>()(
       videoPosition: 0,
 
       addTracks: (t) => set((s) => {
+        // Never add the same file twice: match by URL, MediaStore file id and content URI.
         const existing = new Set(s.tracks.map(x => x.url))
-        const novel = t.filter(x => !existing.has(x.url))
+        const fileIds = new Set(s.tracks.map(x => x.fileId).filter(Boolean) as string[])
+        const uris = new Set(s.tracks.map(x => x.uri).filter(Boolean) as string[])
+        const novel = t.filter(x => !existing.has(x.url) && !(x.fileId && fileIds.has(x.fileId)) && !(x.uri && uris.has(x.uri)))
         return { tracks: [...s.tracks, ...novel] }
       }),
       removeTrack: (id) => set((s) => ({

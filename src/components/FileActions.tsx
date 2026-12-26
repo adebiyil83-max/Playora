@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useStore } from '../store'
 import type { Track, VideoItem } from '../types'
-import { formatTime, formatDuration, formatBytes } from '../utils/format'
-import { nativeFileAction, nativeFilesAvailable, shareMediaFile, mimeOfName } from '../utils/fileActions'
+import { formatTime, formatDuration, formatBytes, uid } from '../utils/format'
+import { nativeFileAction, nativeFilesAvailable, shareMediaFile, mimeOfName, startFileActionWithProgress } from '../utils/fileActions'
+import { NATIVE_ROOT_ID } from '../utils/nativeMedia'
 import { seriesInfoOf, episodeLabel, videoCategoryOf } from '../utils/videoOrg'
 import {
   MoreVertical, Music2, ListPlus, Share2, Pencil, Scissors, Info, X, Loader2, FolderLock,
@@ -27,6 +28,12 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
 
 const CATEGORY_LABEL: Record<string, string> = { movie: 'Movie', series: 'Series', short: 'Short video' }
 
+function splitArtistTitle(base: string): { name: string; artist: string } {
+  const i = base.indexOf(' - ')
+  if (i > 0) return { name: base.slice(i + 3).trim() || base, artist: base.slice(0, i).trim() }
+  return { name: base, artist: '' }
+}
+
 export function VideoActionsMenu({ video, onToast, startOpen, hideTrigger, onDismiss }: { video: VideoItem; onToast?: (m: string) => void; startOpen?: boolean; hideTrigger?: boolean; onDismiss?: () => void }) {
   const updateVideo = useStore(s => s.updateVideo)
   const removeVideo = useStore(s => s.removeVideo)
@@ -34,6 +41,7 @@ export function VideoActionsMenu({ video, onToast, startOpen, hideTrigger, onDis
   const playlists = useStore(s => s.playlists)
   const createPlaylist = useStore(s => s.createPlaylist)
   const addVideoToPlaylist = useStore(s => s.addVideoToPlaylist)
+  const addTracks = useStore(s => s.addTracks)
   const [open, setOpen] = useState(!!startOpen)
   const [dialog, setDialog] = useState<DialogState>(null)
   const [input, setInput] = useState('')
@@ -41,15 +49,34 @@ export function VideoActionsMenu({ video, onToast, startOpen, hideTrigger, onDis
   const [trimEnd, setTrimEnd] = useState('0')
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
+  const [convertName, setConvertName] = useState('')
+  const [convertBitrate, setConvertBitrate] = useState('192')
+  const [convertFolder, setConvertFolder] = useState('Music/PLAYORA')
+  const [convertPercent, setConvertPercent] = useState<number | null>(null)
+  const [convertStage, setConvertStage] = useState('')
+  const convertCancelRef = useRef<(() => void) | null>(null)
 
-  const done = (m: string) => { setOpen(false); setDialog(null); setBusy(false); setMsg(''); onToast?.(m); if (startOpen) onDismiss?.() }
+  const resetConvert = () => {
+    convertCancelRef.current = null
+    setConvertPercent(null)
+    setConvertStage('')
+  }
+  const done = (m: string) => { setOpen(false); setDialog(null); setBusy(false); setMsg(''); resetConvert(); onToast?.(m); if (startOpen) onDismiss?.() }
   const openDialog = (kind: string) => {
     setOpen(false); setMsg(''); setBusy(false); setDialog({ kind })
     if (kind === 'rename') setInput(video.fileName || video.name)
     if (kind === 'playlist') setInput('')
     if (kind === 'edit') { setTrimStart('0'); setTrimEnd(String(Math.floor(video.duration || 0))) }
+    if (kind === 'convert') {
+      const source = video.fileName || video.name || 'audio'
+      const base = source.replace(/\.[^.]+$/, '') || 'audio'
+      setConvertName(base + '.mp3')
+      setConvertBitrate('192')
+      setConvertFolder('Music/PLAYORA')
+      resetConvert()
+    }
   }
-  const close = () => { if (busy) return; setDialog(null); setMsg(''); if (startOpen) onDismiss?.() }
+  const close = () => { if (busy) return; setDialog(null); setMsg(''); resetConvert(); if (startOpen) onDismiss?.() }
 
   const share = async () => {
     setOpen(false)
@@ -102,13 +129,85 @@ export function VideoActionsMenu({ video, onToast, startOpen, hideTrigger, onDis
   }
 
   const convert = async () => {
+    if (busy) return
     if (!video.uri) { setMsg('Convert needs a file from the device media library.'); return }
     if (!nativeFilesAvailable()) { setMsg('Convert to MP3 needs the Android app. It is not available in the browser.'); return }
-    setBusy(true); setMsg('Extracting the audio track…')
-    const res = await nativeFileAction('convertAudio', { uri: video.uri, name: video.fileName || video.name })
+    const source = video.fileName || video.name || 'audio'
+    const base = source.replace(/\.[^.]+$/, '') || 'audio'
+    let outName = convertName.trim() || base + '.mp3'
+    if (!/\.[^.]+$/.test(outName)) outName += '.mp3'
+    else if (!/\.mp3$/i.test(outName)) outName = outName.replace(/\.[^.]+$/, '.mp3')
+    const bitrate = Number(convertBitrate) || 192
+    const folder = convertFolder || 'Music/PLAYORA'
+    setBusy(true); setMsg(''); setConvertPercent(0); setConvertStage('Preparing…')
+    const job = startFileActionWithProgress(
+      'convertAudio',
+      { uri: video.uri, name: source, outputName: outName, bitrate, folder },
+      (percent, stage) => {
+        setConvertPercent(percent >= 0 ? Math.min(100, percent) : null)
+        if (stage) setConvertStage(stage)
+      },
+      30 * 60 * 1000,
+    )
+    convertCancelRef.current = job.cancel
+    const res = await job.promise
+    convertCancelRef.current = null
     setBusy(false)
-    if (!res.ok) { setMsg(res.error || 'The audio track could not be extracted.'); return }
-    setMsg(res.message || `Audio saved: ${res.name || 'audio file'}. Saved in Music/PLAYORA.`)
+    if (res.cancelled) {
+      setConvertPercent(null); setConvertStage('')
+      setMsg('Conversion cancelled. No file was saved.')
+      return
+    }
+    if (!res.ok) {
+      setConvertPercent(null); setConvertStage('')
+      setMsg(res.error || 'The audio could not be converted.')
+      return
+    }
+    // Success is only shown after Android verified and saved the MP3. Add it to PLAYORA Music now.
+    setConvertPercent(100); setConvertStage('Done')
+    const fileName = res.name || outName
+    const fileBase = fileName.replace(/\.[^.]+$/, '')
+    const parsed = splitArtistTitle(fileBase)
+    const track: Track = {
+      id: uid(),
+      name: res.title || parsed.name,
+      artist: res.artist || parsed.artist || 'Unknown Artist',
+      album: res.album || 'Unknown Album',
+      genre: 'Unknown',
+      duration: typeof res.duration === 'number' && res.duration > 0 ? res.duration : (video.duration || 0),
+      url: res.url || res.uri || '',
+      cover: null,
+      addedAt: Date.now(),
+      lastPlayedAt: null,
+      playCount: 0,
+      favorite: false,
+      source: 'device',
+      fileId: res.fileId || undefined,
+      uri: res.uri,
+      rootId: NATIVE_ROOT_ID,
+      path: res.path || fileName,
+      fileName,
+      size: res.size,
+      format: 'mp3',
+      lastModified: res.lastModified,
+    }
+    const st = useStore.getState()
+    if (!st.deviceRoots.some(r => r.id === NATIVE_ROOT_ID)) {
+      st.addDeviceRoot({ id: NATIVE_ROOT_ID, name: 'Device media library', kind: 'native', addedAt: Date.now(), persistent: false })
+    }
+    const before = useStore.getState().tracks.length
+    addTracks([track])
+    const added = useStore.getState().tracks.length > before
+    let successMsg = res.message || `Saved ${fileName} in ${folder}. It is now in PLAYORA Music. The original video is unchanged.`
+    if (!added) successMsg += ' It is already in your music library.'
+    setMsg(successMsg)
+    onToast?.(`Converted to MP3: ${fileName}`)
+  }
+
+  const cancelConvert = () => {
+    if (!busy) return
+    setConvertStage('Cancelling…')
+    try { convertCancelRef.current?.() } catch { /* ignore */ }
   }
 
   const trim = async () => {
@@ -224,10 +323,55 @@ export function VideoActionsMenu({ video, onToast, startOpen, hideTrigger, onDis
           )}
           {dialog.kind === 'convert' && (
             <>
-              <div style={{ fontSize: 13.5, lineHeight: 1.5 }}>Extract the audio from <strong>{video.name}</strong> and save it as an audio file.</div>
-              <div className="fa-note">PLAYORA copies the audio track without re-encoding, so the sound quality stays the same as in the video. The file is saved in Music/PLAYORA. If the video audio track is AAC (common in MP4), the saved file is M4A. If the track is MP3, it is saved as MP3. PLAYORA does not transcode AAC to MP3.</div>
+              <div style={{ fontSize: 13.5, lineHeight: 1.5 }}>Convert the audio of <strong>{video.name}</strong> into a real MP3 file.</div>
+              <div className="col" style={{ gap: 8, marginTop: 10 }}>
+                <label style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Output format
+                  <select className="input" style={{ width: '100%', marginTop: 4 }} value="mp3" disabled aria-label="Output format">
+                    <option value="mp3">MP3 (audio/mpeg)</option>
+                  </select>
+                </label>
+                <label style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Audio quality (bitrate)
+                  <select className="input" style={{ width: '100%', marginTop: 4 }} value={convertBitrate} onChange={e => setConvertBitrate(e.target.value)} disabled={busy} aria-label="Audio quality">
+                    <option value="128">128 kbps · smaller file</option>
+                    <option value="192">192 kbps · recommended</option>
+                    <option value="256">256 kbps · high quality</option>
+                    <option value="320">320 kbps · best quality</option>
+                  </select>
+                </label>
+                <label style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Output filename
+                  <input className="input" style={{ width: '100%', marginTop: 4 }} value={convertName} onChange={e => setConvertName(e.target.value)} disabled={busy} aria-label="Output filename" placeholder="My song.mp3" />
+                </label>
+                <label style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Destination folder
+                  <select className="input" style={{ width: '100%', marginTop: 4 }} value={convertFolder} onChange={e => setConvertFolder(e.target.value)} disabled={busy} aria-label="Destination folder">
+                    <option value="Music/PLAYORA">Music/PLAYORA (default)</option>
+                    <option value="Music">Music</option>
+                    <option value="Downloads">Downloads</option>
+                  </select>
+                </label>
+              </div>
+              {(busy || convertPercent !== null) && (
+                <div style={{ marginTop: 12 }} role="status" aria-live="polite">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 6 }}>
+                    <span>{convertStage || 'Converting…'}</span>
+                    <span>{convertPercent !== null ? `${convertPercent}%` : ''}</span>
+                  </div>
+                  <div className="fa-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={convertPercent ?? undefined} aria-label="Conversion progress">
+                    {convertPercent !== null
+                      ? <span style={{ width: `${convertPercent}%` }} />
+                      : <span className="indet" />}
+                  </div>
+                </div>
+              )}
+              <div className="fa-note">PLAYORA decodes the video's audio track and encodes it as MP3. The original video stays in your library. The MP3 is saved in the selected folder and added to PLAYORA Music. MP3 encoding uses Jump3r (LAME), LGPL-2.1; the license is in /licenses/LGPL-2.1.txt.</div>
               <div className="row" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
-                <button type="button" className="btn btn-primary" onClick={() => void convert()} disabled={busy}>{busy ? <Loader2 size={14} /> : <Music2 size={14} />} Extract audio</button>
+                {busy ? (
+                  <button type="button" className="btn btn-ghost" onClick={cancelConvert}>Cancel conversion</button>
+                ) : (
+                  <>
+                    <button type="button" className="btn btn-ghost" onClick={close}>Close</button>
+                    <button type="button" className="btn btn-primary" onClick={() => void convert()}><Music2 size={14} /> Convert to MP3</button>
+                  </>
+                )}
               </div>
             </>
           )}
