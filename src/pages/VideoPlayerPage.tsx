@@ -319,7 +319,6 @@ export default function VideoPlayerPage() {
     const savedExt = loadExternalSubtitle(videoId)
     if (savedExt) {
       setSavedSub({ name: savedExt.name, text: savedExt.text })
-      saveSubtitleChoice(videoId, 'saved')
     } else {
       setSavedSub(null)
     }
