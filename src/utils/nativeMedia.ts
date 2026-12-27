@@ -321,6 +321,17 @@ async function doImport(kind: 'audio' | 'video' | 'all', userInitiated: boolean)
         if (item.uri && existing.uri !== item.uri) patch.uri = item.uri
         if (!existing.duration && item.duration) patch.duration = item.duration
         if (!existing.width && item.width) { patch.width = item.width; patch.height = item.height || existing.height }
+        // Sidecar subtitle files next to the video are refreshed on every scan, also for a
+        // video that was already in the library before the subtitle file appeared.
+        const sidecars = (item.subtitles || [])
+          .filter(s => s && s.name && (s.url || s.uri))
+          .map(s => ({ name: s.name, url: s.url || s.uri || '' }))
+        if (sidecars.length) {
+          const have = new Set((existing.availableSubtitles || []).map(s => s.url))
+          const merged = [...(existing.availableSubtitles || []), ...sidecars.filter(s => !have.has(s.url))]
+          patch.availableSubtitles = merged
+          if (!existing.subtitleUrl) { patch.subtitleUrl = merged[0].url; patch.subtitleName = merged[0].name }
+        }
         if (!existing.size && item.size) patch.size = item.size
         // A changed file gets fresh metadata and a new thumbnail (built once, in the background).
         const changed = !!(item.lastModified && existing.lastModified && item.lastModified !== existing.lastModified)

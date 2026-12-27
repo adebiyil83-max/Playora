@@ -3,6 +3,7 @@ package com.playora.app;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.app.PictureInPictureParams;
+import android.app.RecoverableSecurityException;
 import android.app.RemoteAction;
 import android.content.BroadcastReceiver;
 import android.content.ContentResolver;
@@ -11,6 +12,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.IntentSender;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.AssetFileDescriptor;
@@ -70,6 +72,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
 import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.IntentSenderRequest;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
@@ -92,6 +95,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -114,6 +118,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String PERM_IMAGES = "android.permission.READ_MEDIA_IMAGES";
     private static final String PERM_SELECTED = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED";
     private static final String PERM_STORAGE = "android.permission.READ_EXTERNAL_STORAGE";
+    private static final String PERM_WRITE = "android.permission.WRITE_EXTERNAL_STORAGE";
 
     private static final String TAG = "PLAYORA";
 
@@ -286,6 +291,66 @@ public class MainActivity extends AppCompatActivity {
                 Log.i(TAG, "notification permission granted=" + granted);
             });
 
+    // Android 10+: user confirmation for deleting or renaming media files that another
+    // app owns. The system shows its own dialog; we finish the action only after approval.
+    private static final class PendingMediaOp {
+        String requestId;
+        String action;
+        String uri;
+        String name;
+        String newName;
+    }
+    private PendingMediaOp pendingMediaOp;
+
+    private final ActivityResultLauncher<IntentSenderRequest> mediaOpLauncher =
+            registerForActivityResult(new ActivityResultContracts.StartIntentSenderForResult(), result -> {
+                final PendingMediaOp op;
+                synchronized (MainActivity.this) {
+                    op = pendingMediaOp;
+                    pendingMediaOp = null;
+                }
+                if (op == null) return;
+                if (result.getResultCode() == Activity.RESULT_OK) {
+                    bgPool.execute(() -> {
+                        String json;
+                        try {
+                            json = finishConfirmedMediaOp(op);
+                        } catch (Throwable t) {
+                            json = fileJson(false, "Android did not complete the change: " + t.getMessage(), op.name, null, null, null);
+                        }
+                        evalJs("window.__playoraFileResult && window.__playoraFileResult("
+                                + JSONObject.quote(op.requestId) + ", " + JSONObject.quote(json) + ")");
+                    });
+                } else {
+                    String msg = "delete".equals(op.action)
+                            ? "Deletion was cancelled in the Android dialog. The file was not deleted."
+                            : "Rename was cancelled in the Android dialog. The file name was not changed.";
+                    evalJs("window.__playoraFileResult && window.__playoraFileResult("
+                            + JSONObject.quote(op.requestId) + ", " + JSONObject.quote(cancelledFileJson(msg, op.name)) + ")");
+                }
+            });
+
+    private PermissionRequest pendingWebPermission;
+    private final ActivityResultLauncher<String[]> webPermissionLauncher =
+            registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), result -> {
+                PermissionRequest req = pendingWebPermission;
+                pendingWebPermission = null;
+                if (req == null) return;
+                try {
+                    List<String> give = new ArrayList<>();
+                    for (String res : req.getResources()) {
+                        if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)
+                                && granted(android.Manifest.permission.RECORD_AUDIO)) give.add(res);
+                        else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)
+                                && granted(android.Manifest.permission.CAMERA)) give.add(res);
+                    }
+                    if (give.isEmpty()) req.deny();
+                    else req.grant(give.toArray(new String[0]));
+                } catch (Throwable t) {
+                    Log.w(TAG, "web permission answer failed", t);
+                }
+            });
+
     private final ActivityResultLauncher<String[]> permissionLauncher =
             registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), result -> {
                 List<String> kinds;
@@ -426,7 +491,33 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public void onPermissionRequest(PermissionRequest request) {
-                runOnUiThread(() -> request.grant(request.getResources()));
+                runOnUiThread(() -> {
+                    try {
+                        // Camera and microphone are used only by Creator and Audio Studio.
+                        // Ask Android at the moment the page needs them; never grant silently.
+                        List<String> need = new ArrayList<>();
+                        for (String res : request.getResources()) {
+                            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)
+                                    && !granted(android.Manifest.permission.RECORD_AUDIO)) {
+                                need.add(android.Manifest.permission.RECORD_AUDIO);
+                            } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)
+                                    && !granted(android.Manifest.permission.CAMERA)) {
+                                need.add(android.Manifest.permission.CAMERA);
+                            }
+                        }
+                        if (need.isEmpty()) {
+                            request.grant(request.getResources());
+                        } else {
+                            if (pendingWebPermission != null) {
+                                try { pendingWebPermission.deny(); } catch (Throwable ignored) { }
+                            }
+                            pendingWebPermission = request;
+                            webPermissionLauncher.launch(need.toArray(new String[0]));
+                        }
+                    } catch (Throwable t) {
+                        try { request.deny(); } catch (Throwable ignored) { }
+                    }
+                });
             }
 
             @Override
@@ -475,11 +566,13 @@ public class MainActivity extends AppCompatActivity {
                 perms.add(PERM_SELECTED);
             }
         } else if (Build.VERSION.SDK_INT >= 33) {
+            // PLAYORA reads music and videos only. Photos are never requested.
             if (wantAudio) perms.add(PERM_AUDIO);
             if (wantVideo) perms.add(PERM_VIDEO);
-            if ("all".equals(kind)) perms.add(PERM_IMAGES);
         } else {
             perms.add(PERM_STORAGE);
+            // Android 9 and 10 need write access to delete, rename and save converted MP3 files.
+            if (Build.VERSION.SDK_INT <= 29) perms.add(PERM_WRITE);
         }
         return perms;
     }
@@ -700,6 +793,45 @@ public class MainActivity extends AppCompatActivity {
         } catch (Throwable t) { return false; }
     }
 
+    /**
+     * Pure-Java MKV/WebM/MP4 subtitle reader over a content URI. It does not need
+     * MediaExtractor, so it also finds subtitles in files whose video or audio codec the
+     * device media extractor cannot open. Returns an empty list on any failure.
+     */
+    private List<EmbeddedSubtitles.Track> readSubtitleTracks(Uri uri) {
+        List<EmbeddedSubtitles.Track> out = new ArrayList<>();
+        ParcelFileDescriptor pfd = null;
+        FileInputStream fis = null;
+        try {
+            pfd = getContentResolver().openFileDescriptor(uri, "r");
+            if (pfd == null) return out;
+            fis = new FileInputStream(pfd.getFileDescriptor());
+            final FileChannel ch = fis.getChannel();
+            long size = ch.size();
+            if (size <= 0) {
+                try { size = pfd.getStatSize(); } catch (Throwable t) { }
+            }
+            if (size <= 0) return out;
+            final long len = size;
+            EmbeddedSubtitles.Source src = new EmbeddedSubtitles.Source() {
+                @Override public long length() { return len; }
+                @Override public int read(long pos, byte[] dst, int off, int l) throws IOException {
+                    if (pos < 0 || pos >= len || l <= 0) return -1;
+                    int want = (int) Math.min(l, len - pos);
+                    ByteBuffer bb = ByteBuffer.wrap(dst, off, want);
+                    return ch.read(bb, pos);
+                }
+            };
+            out = EmbeddedSubtitles.read(src);
+        } catch (Throwable t) {
+            Log.w(TAG, "embedded subtitle reader: " + t.getMessage());
+        } finally {
+            try { if (fis != null) fis.close(); } catch (Throwable t) { }
+            try { if (pfd != null) pfd.close(); } catch (Throwable t) { }
+        }
+        return out;
+    }
+
     private String extractSubtitlesJson(String videoUrl) {
         JSONObject out = new JSONObject();
         JSONArray tracksJson = new JSONArray();
@@ -711,6 +843,35 @@ public class MainActivity extends AppCompatActivity {
                 out.put("error", "no_uri");
                 return out.toString();
             }
+            // 1. Container reader first: handles MKV, WebM and MP4 text tracks without
+            //    depending on the device codec support of MediaExtractor.
+            try {
+                List<EmbeddedSubtitles.Track> custom = readSubtitleTracks(uri);
+                for (EmbeddedSubtitles.Track t : custom) {
+                    JSONArray cues = new JSONArray();
+                    for (EmbeddedSubtitles.Cue c : t.cues) {
+                        JSONObject cue = new JSONObject();
+                        cue.put("start", c.start);
+                        cue.put("end", c.end);
+                        cue.put("text", c.text);
+                        cues.put(cue);
+                    }
+                    JSONObject tr = new JSONObject();
+                    tr.put("index", tracksJson.length());
+                    tr.put("format", t.format);
+                    tr.put("language", t.language);
+                    tr.put("label", t.label);
+                    tr.put("cues", cues);
+                    tracksJson.put(tr);
+                }
+                if (tracksJson.length() > 0) {
+                    out.put("tracks", tracksJson);
+                    return out.toString();
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "container subtitle reader failed: " + t.getMessage());
+            }
+            // 2. Fallback: Android MediaExtractor (also finds text tracks in other containers).
             extractor = new MediaExtractor();
             extractor.setDataSource(this, uri, null);
             int count = extractor.getTrackCount();
@@ -2003,6 +2164,11 @@ public class MainActivity extends AppCompatActivity {
             String parsedAct = "";
             try { parsedAct = new JSONObject(payloadJson == null || payloadJson.isEmpty() ? "{}" : payloadJson).optString("action", ""); } catch (Throwable ignored) { }
             final String act = parsedAct;
+            if ("delete".equals(act) || "rename".equals(act)) {
+                if (!rid.isEmpty()) fileActionCancels.remove(rid);
+                startConfirmedMediaOp(payloadJson, rid);
+                return;
+            }
             final boolean convert = "convertAudio".equals(act);
             try {
                 (convert ? convertPool : bgPool).execute(() -> {
@@ -2155,11 +2321,254 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private static String cancelledFileJson(String error, String name) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("ok", false);
+            o.put("cancelled", true);
+            if (error != null) o.put("error", error);
+            if (name != null && !name.isEmpty()) o.put("name", name);
+        } catch (Exception e) { }
+        return o.toString();
+    }
+
+    /** True when a query still finds the media row. null when the check itself failed. */
+    private Boolean uriExists(Uri uri) {
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(uri, new String[]{ MediaStore.MediaColumns._ID }, null, null, null);
+            if (c == null) return null;
+            return c.moveToFirst();
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            try { if (c != null) c.close(); } catch (Throwable t2) { }
+        }
+    }
+
+    /** Direct MediaStore delete. On Android 9 and older also removes the real file if needed. */
+    private int directDelete(Uri uri) {
+        int n = 0;
+        String dataPath = null;
+        if (Build.VERSION.SDK_INT <= 28) {
+            Cursor c = null;
+            try {
+                c = getContentResolver().query(uri, new String[]{ MediaStore.MediaColumns.DATA }, null, null, null);
+                if (c != null && c.moveToFirst()) {
+                    int i = c.getColumnIndex(MediaStore.MediaColumns.DATA);
+                    if (i >= 0) dataPath = c.getString(i);
+                }
+            } catch (Throwable t) { /* ignore */ } finally { try { if (c != null) c.close(); } catch (Throwable t) { } }
+        }
+        try {
+            n = getContentResolver().delete(uri, null, null);
+        } catch (SecurityException se) {
+            if (dataPath == null) throw se;
+        }
+        if (n <= 0 && dataPath != null && Build.VERSION.SDK_INT <= 28) {
+            try {
+                File f = new File(dataPath);
+                if (f.exists() && f.delete()) n = 1;
+            } catch (Throwable t) { /* ignore */ }
+        }
+        return n;
+    }
+
+    /** Direct rename through MediaStore, with a real-file fallback on Android 9 and older. */
+    private boolean directRename(Uri uri, String newName) {
+        ContentValues cv = new ContentValues();
+        cv.put(MediaStore.MediaColumns.DISPLAY_NAME, newName);
+        try {
+            int n = getContentResolver().update(uri, cv, null, null);
+            if (n > 0) return true;
+        } catch (RecoverableSecurityException rse) {
+            throw rse;
+        } catch (SecurityException se) {
+            if (Build.VERSION.SDK_INT >= 29) throw se;
+        } catch (Throwable t) {
+            Log.w(TAG, "MediaStore rename failed: " + t.getMessage());
+        }
+        if (Build.VERSION.SDK_INT <= 28) {
+            Cursor c = null;
+            try {
+                String path = null;
+                c = getContentResolver().query(uri, new String[]{ MediaStore.MediaColumns.DATA }, null, null, null);
+                if (c != null) {
+                    if (c.moveToFirst()) {
+                        int idx = c.getColumnIndex(MediaStore.MediaColumns.DATA);
+                        if (idx >= 0) path = c.getString(idx);
+                    }
+                    c.close();
+                }
+                if (path != null && !path.isEmpty()) {
+                    File src = new File(path);
+                    File dst = new File(src.getParentFile(), newName);
+                    if (src.exists() && src.renameTo(dst)) {
+                        ContentValues cv2 = new ContentValues();
+                        cv2.put(MediaStore.MediaColumns.DATA, dst.getAbsolutePath());
+                        cv2.put(MediaStore.MediaColumns.DISPLAY_NAME, newName);
+                        try { getContentResolver().update(uri, cv2, null, null); } catch (Throwable t) { }
+                        return true;
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "file rename failed: " + t.getMessage());
+            } finally {
+                try { if (c != null) c.close(); } catch (Throwable t) { }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Delete or rename with the Android system confirmation when Android requires it.
+     * Returns a JSON result when the work is finished here, or null when the system
+     * confirmation screen was opened (the result is sent later by mediaOpLauncher).
+     */
+    private String beginMediaOp(String payloadJson, String rid) {
+        JSONObject p;
+        try {
+            p = new JSONObject(payloadJson == null || payloadJson.isEmpty() ? "{}" : payloadJson);
+        } catch (Throwable t) {
+            return fileJson(false, "Bad file request.", null, null, null, null);
+        }
+        final String action = p.optString("action", "");
+        final String uriStr = p.optString("uri", "");
+        final String name = p.optString("name", "");
+        final String newName = safeFileName(p.optString("name", ""), "file");
+        final boolean isDelete = "delete".equals(action);
+        if (!isDelete && !"rename".equals(action)) return fileJson(false, "Unknown file action.", null, null, null, null);
+        if (uriStr.isEmpty()) {
+            return fileJson(false, isDelete ? "This item has no Android media link to delete." : "This item has no Android media link to rename.", name, null, null, null);
+        }
+        final Uri uri = Uri.parse(uriStr);
+
+        // 1. Try the direct path first: works for files PLAYORA created and on older Android.
+        IntentSender sender = null;
+        String directError = null;
+        try {
+            if (isDelete) {
+                int n = directDelete(uri);
+                Boolean exists = uriExists(uri);
+                if (n > 0 && exists != Boolean.TRUE) {
+                    return fileJson(true, null, name, "Deleted.", null, null);
+                }
+                directError = "Android did not confirm the deletion.";
+            } else {
+                if (directRename(uri, newName)) {
+                    return fileJson(true, null, newName, "Renamed.", null, null);
+                }
+                directError = "Android did not confirm the rename.";
+            }
+        } catch (RecoverableSecurityException rse) {
+            // Android 10: the exception carries the system consent intent.
+            try {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    sender = rse.getUserAction().getActionIntent().getIntentSender();
+                }
+            } catch (Throwable t) { sender = null; }
+        } catch (SecurityException se) {
+            directError = se.getMessage() != null ? se.getMessage() : directError;
+        } catch (Throwable t) {
+            directError = t.getMessage() != null ? t.getMessage() : directError;
+        }
+
+        // 2. Android 11+: ask Android for its own delete / write confirmation dialog.
+        if (sender == null && Build.VERSION.SDK_INT >= 30) {
+            try {
+                PendingIntent pi = isDelete
+                        ? MediaStore.createDeleteRequest(getContentResolver(), Collections.singletonList(uri))
+                        : MediaStore.createWriteRequest(getContentResolver(), Collections.singletonList(uri));
+                sender = pi.getIntentSender();
+            } catch (Throwable t) {
+                Log.w(TAG, "media confirmation request failed: " + t.getMessage());
+                String msg = isDelete
+                        ? "Android did not delete the file. It may be protected by another app or on a read-only card."
+                        : "Android did not rename the file.";
+                return fileJson(false, msg, name, null, null, null);
+            }
+        }
+        if (sender == null) {
+            String msg = isDelete
+                    ? "Android did not delete the file. It may be protected by another app or on a read-only card."
+                    : "Android did not rename the file.";
+            if (directError != null && !directError.isEmpty()) msg = msg + " (" + directError + ")";
+            return fileJson(false, msg, name, null, null, null);
+        }
+
+        final PendingMediaOp op = new PendingMediaOp();
+        op.requestId = rid;
+        op.action = action;
+        op.uri = uriStr;
+        op.name = name;
+        op.newName = newName;
+        synchronized (this) { pendingMediaOp = op; }
+        final IntentSender fs = sender;
+        runOnUiThread(() -> {
+            try {
+                mediaOpLauncher.launch(new IntentSenderRequest.Builder(fs).build());
+            } catch (Throwable t) {
+                synchronized (MainActivity.this) { pendingMediaOp = null; }
+                String err = "Android could not open the confirmation screen: " + t.getMessage();
+                evalJs("window.__playoraFileResult && window.__playoraFileResult("
+                        + JSONObject.quote(rid) + ", " + JSONObject.quote(fileJson(false, err, name, null, null, null)) + ")");
+            }
+        });
+        return null;
+    }
+
+    /** Runs after the user approved the Android confirmation dialog, then checks the result. */
+    private String finishConfirmedMediaOp(PendingMediaOp op) {
+        Uri uri = Uri.parse(op.uri);
+        if ("delete".equals(op.action)) {
+            for (int attempt = 0; attempt < 3; attempt++) {
+                try { directDelete(uri); } catch (Throwable t) { Log.w(TAG, "confirmed delete failed: " + t.getMessage()); }
+                Boolean exists = uriExists(uri);
+                if (exists == Boolean.FALSE) {
+                    return fileJson(true, null, op.name, "Deleted.", null, null);
+                }
+                try { Thread.sleep(160); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+            }
+            return fileJson(false, "Android approved the delete, but the file is still on the phone. It may be on a read-only card or open in another app.", op.name, null, null, null);
+        }
+        try {
+            if (directRename(uri, op.newName)) {
+                return fileJson(true, null, op.newName, "Renamed.", null, null);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "confirmed rename failed: " + t.getMessage());
+        }
+        return fileJson(false, "Android approved the rename, but the file name did not change.", op.name, null, null, null);
+    }
+
+    /** Runs the delete/rename flow on a background thread and sends one result. */
+    private void startConfirmedMediaOp(final String payloadJson, final String rid) {
+        try {
+            bgPool.execute(() -> {
+                String immediate;
+                try {
+                    immediate = beginMediaOp(payloadJson, rid);
+                } catch (Throwable t) {
+                    Log.e(TAG, "media action failed", t);
+                    immediate = fileJson(false, "Android could not start the change: " + t.getMessage(), null, null, null, null);
+                }
+                if (immediate != null) {
+                    evalJs("window.__playoraFileResult && window.__playoraFileResult("
+                            + JSONObject.quote(rid) + ", " + JSONObject.quote(immediate) + ")");
+                }
+            });
+        } catch (Throwable t) {
+            evalJs("window.__playoraFileResult && window.__playoraFileResult("
+                    + JSONObject.quote(rid) + ", " + JSONObject.quote(fileJson(false, "Android is busy. Try again in a moment.", null, null, null, null)) + ")");
+        }
+    }
+
     private String actionDelete(JSONObject p) {
         Uri uri = Uri.parse(p.optString("uri", ""));
         try {
-            int n = getContentResolver().delete(uri, null, null);
-            if (n > 0) return fileJson(true, null, p.optString("name", ""), "Deleted.", null, null);
+            int n = directDelete(uri);
+            Boolean exists = uriExists(uri);
+            if (n > 0 && exists != Boolean.TRUE) return fileJson(true, null, p.optString("name", ""), "Deleted.", null, null);
             return fileJson(false, "Android did not delete the file. It may be protected by another app or on a read-only card.", null, null, null, null);
         } catch (Throwable t) {
             return fileJson(false, "Android did not delete the file: " + t.getMessage(), null, null, null, null);

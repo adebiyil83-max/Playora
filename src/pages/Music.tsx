@@ -208,10 +208,11 @@ export default function Music() {
     setDeleteBusy(true)
     const failed: string[] = []
     let deleted = 0
+    let lastError = ''
     for (const t of list) {
       if (t.uri && nativeFilesAvailable()) {
-        const res = await nativeFileAction('delete', { uri: t.uri })
-        if (!res.ok) { failed.push(t.id); continue }
+        const res = await nativeFileAction('delete', { uri: t.uri, name: t.fileName || t.name })
+        if (!res.ok) { failed.push(t.id); lastError = res.error || lastError; continue }
       }
       removeTrack(t.id)
       deleted++
@@ -220,7 +221,7 @@ export default function Music() {
     setDelOpen(false)
     if (failed.length) {
       setSelectedIds(new Set(failed))
-      flash(`${deleted} deleted. ${failed.length} could not be deleted: Android denied permission or the file is protected.`)
+      flash(`${deleted} deleted. ${failed.length} could not be deleted: ${lastError || 'Android denied permission or the file is protected.'}`)
     } else {
       flash(`Deleted ${deleted} ${deleted === 1 ? 'song' : 'songs'}.`)
       cancelSelection()

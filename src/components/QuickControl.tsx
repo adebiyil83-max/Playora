@@ -25,7 +25,7 @@ export default function QuickControl() {
         <div
           className="card"
           style={{
-            position: 'fixed', right: 16, bottom: 150, width: 290, zIndex: 45, padding: 14,
+            position: 'fixed', right: 'max(12px, env(safe-area-inset-right, 0px))', bottom: 'calc(150px + env(safe-area-inset-bottom, 0px))', width: 'min(290px, calc(100vw - 24px))', zIndex: 45, padding: 14,
             boxShadow: 'var(--shadow)', borderColor: 'var(--accent)',
           }}
         >

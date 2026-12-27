@@ -131,7 +131,7 @@ export default function SeriesActionsMenu({ series, onDismiss, onToast }: {
       setProgress(`Deleting episode ${i + 1} of ${series.videos.length}…`)
       if (v.uri) {
         if (!nativeFilesAvailable()) { errors.push('Deleting device files needs the Android app.'); continue }
-        const res = await nativeFileAction('delete', { uri: v.uri })
+        const res = await nativeFileAction('delete', { uri: v.uri, name: v.fileName || v.name })
         if (!res.ok) { errors.push(res.error || 'Android did not delete ' + v.name); continue }
       }
       removeVideo(v.id)

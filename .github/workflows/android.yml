@@ -53,6 +53,18 @@ jobs:
         shell: bash
         run: set -o pipefail; ./gradlew assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
 
+      - name: Name the APK PLAYORA.apk
+        shell: bash
+        run: |
+          set -euo pipefail
+          DIR=android/app/build/outputs/apk/release
+          if [ ! -f "$DIR/PLAYORA.apk" ]; then
+            SRC="$(ls "$DIR"/*.apk | head -1)"
+            cp "$SRC" "$DIR/PLAYORA.apk"
+            rm -f "$SRC"
+          fi
+          ls -la "$DIR"
+
       - name: Verify APK package, version and signing key
         if: success()
         shell: bash
@@ -62,7 +74,7 @@ jobs:
           set -euo pipefail
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           BT="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
-          APK="android/app/build/outputs/apk/release/app-release.apk"
+          APK="android/app/build/outputs/apk/release/PLAYORA.apk"
           NEW="$("$BT/aapt" dump badging "$APK" | grep -m1 '^package:')"
           echo "New APK: $NEW" | tee -a "$GITHUB_STEP_SUMMARY"
           "$BT/apksigner" verify --print-certs "$APK" > /tmp/new-signing.txt
@@ -103,6 +115,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete-asset android-debug app-debug.apk -y || true
+          gh release delete-asset android-debug app-release.apk -y || true
           gh release delete-asset android-debug report.txt -y || true
           gh release delete-asset android-debug debug.keystore.b64 -y || true
 
@@ -129,7 +142,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: playora-release-apk
-          path: android/app/build/outputs/apk/release/*.apk
+          path: android/app/build/outputs/apk/release/PLAYORA.apk
 
       - name: Publish APK to GitHub Release
         if: success()
@@ -138,7 +151,7 @@ jobs:
           tag_name: android-debug
           name: PLAYORA Android APK
           body: |
-            Download `app-release.apk` and tap Install. It updates the installed PLAYORA app in place and keeps your data.
-          files: android/app/build/outputs/apk/release/*.apk
+            Download `PLAYORA.apk` and tap Install. It updates the installed PLAYORA app in place and keeps your data.
+          files: android/app/build/outputs/apk/release/PLAYORA.apk
           make_latest: true
           prerelease: false

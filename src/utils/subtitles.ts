@@ -261,7 +261,7 @@ export function extractEmbeddedSubtitles(url: string): Promise<EmbeddedTrack[]> 
       subsWaiters.delete(id)
       resolve(tracks)
     }
-    const timer = window.setTimeout(() => finish([]), 25000)
+    const timer = window.setTimeout(() => finish([]), 30000)
     subsWaiters.set(id, { resolve: finish })
     try { n.startExtractSubtitles!(url, id) } catch { finish([]) }
   })

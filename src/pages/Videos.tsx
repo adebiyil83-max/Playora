@@ -301,10 +301,11 @@ export default function Videos() {
     setDeleteBusy(true)
     const failed: string[] = []
     let deleted = 0
+    let lastError = ''
     for (const v of list) {
       if (v.uri && nativeFilesAvailable()) {
-        const res = await nativeFileAction('delete', { uri: v.uri })
-        if (!res.ok) { failed.push(v.id); continue }
+        const res = await nativeFileAction('delete', { uri: v.uri, name: v.fileName || v.name })
+        if (!res.ok) { failed.push(v.id); lastError = res.error || lastError; continue }
       }
       removeVideo(v.id)
       deleted++
@@ -313,7 +314,7 @@ export default function Videos() {
     setDelOpen(false)
     if (failed.length) {
       setSelectedIds(new Set(failed))
-      setToast(`${deleted} deleted. ${failed.length} could not be deleted: Android denied permission or the file is protected.`)
+      setToast(`${deleted} deleted. ${failed.length} could not be deleted: ${lastError || 'Android denied permission or the file is protected.'}`)
     } else {
       setToast(`Deleted ${deleted} ${deleted === 1 ? 'video' : 'videos'}.`)
       cancelSelection()

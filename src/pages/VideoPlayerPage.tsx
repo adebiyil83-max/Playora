@@ -1930,7 +1930,7 @@ export default function VideoPlayerPage() {
 
             <div className="vp-sub-current">
               <div className="vp-panel-note">Current subtitle</div>
-              <div className="vp-sub-current-name">{activeSub ? (allSubOptions.find(o => o.key === activeSubKey)?.label || subChoice.kind === 'embedded' ? (subChoice.kind === 'embedded' ? subChoice.name : 'Selected subtitle') : 'Selected subtitle') : 'Off'}</div>
+              <div className="vp-sub-current-name">{activeSub ? (allSubOptions.find(o => o.key === activeSubKey)?.label || (subChoice.kind === 'embedded' ? (subChoice.name || 'Embedded subtitle') : 'Selected subtitle')) : 'Off'}</div>
               {embeddedLoading && allSubOptions.length === 0 ? (
                 <div className="vp-panel-note">Checking embedded subtitles…</div>
               ) : allSubOptions.length > 0 ? (

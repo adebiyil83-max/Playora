@@ -16,8 +16,8 @@ android {
         applicationId "com.playora.app"
         minSdk 24
         targetSdk 34
-        versionCode 15
-        versionName "5.3.0"
+        versionCode 16
+        versionName "5.4.0"
     }
 
     signingConfigs {
@@ -46,6 +46,13 @@ android {
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
+    }
+
+    // Every APK build is named PLAYORA.apk, so downloads and updates are easy to find.
+    applicationVariants.all { variant ->
+        variant.outputs.all { output ->
+            outputFileName = "PLAYORA.apk"
+        }
     }
 }
 

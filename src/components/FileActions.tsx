@@ -103,7 +103,7 @@ export function VideoActionsMenu({ video, onToast, startOpen, hideTrigger, onDis
   const del = async () => {
     setBusy(true); setMsg('')
     if (video.uri && nativeFilesAvailable()) {
-      const res = await nativeFileAction('delete', { uri: video.uri })
+      const res = await nativeFileAction('delete', { uri: video.uri, name: video.fileName || video.name })
       if (!res.ok) { setBusy(false); setMsg(res.error || 'Android did not delete the file. It may be protected by another app or on a read-only card.'); return }
     }
     removeVideo(video.id)
@@ -427,7 +427,7 @@ export function MusicActionsMenu({ track, onToast }: { track: Track; onToast?: (
   const del = async () => {
     setBusy(true); setMsg('')
     if (track.uri && nativeFilesAvailable()) {
-      const res = await nativeFileAction('delete', { uri: track.uri })
+      const res = await nativeFileAction('delete', { uri: track.uri, name: track.fileName || track.name })
       if (!res.ok) { setBusy(false); setMsg(res.error || 'Android did not delete the file. It may be protected by another app or on a read-only card.'); return }
     }
     removeTrack(track.id)
