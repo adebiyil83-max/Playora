@@ -1,5 +1,6 @@
 import { useStore } from '../store'
-import { Play, Pause, SkipForward, SkipBack, Music2, ListMusic, Heart, Shuffle, Repeat, Repeat1, CircleSlash } from 'lucide-react'
+import { Play, Pause, SkipForward, SkipBack, ListMusic, Heart, Shuffle, Repeat, Repeat1, CircleSlash } from 'lucide-react'
+import TrackArt from './TrackArt'
 
 export default function PlayerBar({ onOpenFull }: { onOpenFull: () => void }) {
   const currentTrackId = useStore(s => s.player.currentTrackId)
@@ -46,7 +47,7 @@ export default function PlayerBar({ onOpenFull }: { onOpenFull: () => void }) {
       <div style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 2, background: strip, opacity: 0.9 }} />
       <div className="row" style={{ cursor: 'pointer', flex: 1, minWidth: 0 }} onClick={onOpenFull}>
         <div className="thumb" style={{ width: 44, height: 44, borderRadius: 8, background: 'var(--bg-card)', display: 'grid', placeItems: 'center', overflow: 'hidden', flexShrink: 0 }}>
-          {track.cover ? <img src={track.cover} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <Music2 size={20} />}
+          <TrackArt track={track} lookup />
         </div>
         <div className="col" style={{ minWidth: 0 }}>
           <div style={{ fontWeight: 600, fontSize: 14, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{track.name}</div>

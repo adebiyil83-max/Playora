@@ -1,10 +1,10 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, useSyncExternalStore } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useStore } from '../store'
-import { Trash2, Moon, Sun, Contrast, FolderOpen, HardDrive, RefreshCw, Plus, X } from 'lucide-react'
+import { Trash2, Moon, Sun, Contrast, FolderOpen, HardDrive, RefreshCw, Plus, X, Subtitles as SubIcon } from 'lucide-react'
 import { addFolderRootInteractive, addSessionRoot, grantRoot, removeRoot, rescanAll, supportsDirPicker } from '../utils/device'
-import { importNativeMedia, nativeMediaSupported } from '../utils/nativeMedia'
-import { isNative, nativePlatform } from '../utils/native'
+import { describeDiagnostics, getNativeScanState, importNativeMedia, nativeMediaSupported, subscribeNativeScan } from '../utils/nativeMedia'
+import { hasNative, isNative, nativeOpenSettings, nativePlatform } from '../utils/native'
 
 export default function Settings() {
   const settings = useStore(s => s.settings)
@@ -24,6 +24,7 @@ export default function Settings() {
   const [profileName, setProfileName] = useState('')
   const folderRef = useRef<HTMLInputElement>(null)
   const filesRef = useRef<HTMLInputElement>(null)
+  const scanState = useSyncExternalStore(subscribeNativeScan, getNativeScanState, getNativeScanState)
 
   const devRun = async (fn: () => Promise<string | void>) => {
     if (devBusy) return
@@ -57,27 +58,6 @@ export default function Settings() {
       <div>{children}</div>
     </div>
   )
-
-  const modules = [
-    { label: 'PLAYORA Organiser', path: '/organiser' },
-    { label: 'PLAYORA Share', path: '/share' },
-    { label: 'PLAYORA Studio', path: '/studio' },
-    { label: 'PLAYORA Modes', path: '/modes' },
-    { label: 'PLAYORA Intelligence', path: '/intelligence' },
-    { label: 'Playback Scheduling', path: '/schedules' },
-    { label: 'Music Discovery', path: '/music-discovery' },
-    { label: 'Personalise (navigation, controls, gestures, profiles)', path: '/personalise' },
-    { label: 'Advanced Search', path: '/search' },
-    { label: 'Driving Mode', path: '/driving' },
-    { label: 'Network & Devices', path: '/network' },
-    { label: 'Backup & Recovery', path: '/backup' },
-    { label: 'Exclusive Modules (Sleep, SoundCheck, Mini, Memories, Quick Control, Organiser, Share, Studio, Modes, Intelligence)', path: '/exclusive' },
-    { label: 'More modules', path: '/more' },
-    { label: 'Accessibility', path: '/accessibility' },
-    { label: 'Performance', path: '/performance' },
-    { label: 'Security & Privacy', path: '/security' },
-    { label: 'Implementation Status', path: '/status' },
-  ]
 
   return (
     <div className="fade-in">
@@ -197,6 +177,41 @@ export default function Settings() {
       </div>
 
       <div className="card" style={{ marginBottom: 16 }}>
+        <h3 style={{ marginBottom: 8 }}><SubIcon size={15} style={{ verticalAlign: 'middle' }} /> Subtitles &amp; lyrics</h3>
+        <div style={{ fontSize: 12, color: 'var(--fg-muted)', marginBottom: 10, lineHeight: 1.55 }}>
+          Song lyrics use LRCLIB (free, no account or key needed). Online subtitle search and download use the OpenSubtitles API. OpenSubtitles needs a free account and an API key (consumer key) from opensubtitles.com. Downloading also needs your OpenSubtitles account name and password. These values are kept only on this device.
+        </div>
+        <Row label="OpenSubtitles API key">
+          <input className="input" style={{ width: 200 }} type="password" autoComplete="off" placeholder="OpenSubtitles API key" value={settings.openSubtitlesKey} onChange={e => setSettings({ openSubtitlesKey: e.target.value.trim() })} aria-label="OpenSubtitles API key" />
+        </Row>
+        <Row label="OpenSubtitles account name">
+          <input className="input" style={{ width: 200 }} autoComplete="off" placeholder="For subtitle download" value={settings.openSubtitlesUser} onChange={e => setSettings({ openSubtitlesUser: e.target.value.trim() })} aria-label="OpenSubtitles account name" />
+        </Row>
+        <Row label="OpenSubtitles password">
+          <input className="input" style={{ width: 200 }} type="password" autoComplete="off" placeholder="For subtitle download" value={settings.openSubtitlesPass} onChange={e => setSettings({ openSubtitlesPass: e.target.value })} aria-label="OpenSubtitles password" />
+        </Row>
+        <div style={{ fontSize: 11, color: 'var(--fg-muted)', marginTop: 8 }}>
+          Search with the key in the video player subtitle menu (CC → Search online subtitles). A missing key, wrong password or the daily download limit is shown there as a clear message.
+        </div>
+        <Row label="Subtitle text colour">
+          <div className="row" style={{ gap: 6 }}>
+            {['#ffffff', '#ffe066', '#7cf7ff', '#ffb3f0', '#b8ff9e'].map(c => (
+              <button key={c} type="button" onClick={() => setSettings({ subtitlePrefs: { ...settings.subtitlePrefs, color: c } })} aria-label={'Subtitle colour ' + c} style={{ width: 24, height: 24, borderRadius: '50%', background: c, border: settings.subtitlePrefs.color === c ? '2px solid var(--fg)' : '2px solid var(--border)' }} />
+            ))}
+          </div>
+        </Row>
+        <Row label="Subtitle text background">
+          <button className={'toggle' + (settings.subtitlePrefs.background ? ' on' : '')} onClick={() => setSettings({ subtitlePrefs: { ...settings.subtitlePrefs, background: !settings.subtitlePrefs.background } })} aria-label="Subtitle text background" />
+        </Row>
+        <Row label="Subtitle text size">
+          <input className="range" type="range" min={12} max={34} step={1} value={settings.subtitlePrefs.fontSize} onChange={e => setSettings({ subtitlePrefs: { ...settings.subtitlePrefs, fontSize: +e.target.value } })} style={{ width: 150 }} aria-label="Subtitle text size" />
+        </Row>
+        <Row label="Automatic Picture-in-Picture">
+          <button className={'toggle' + (settings.autoPip ? ' on' : '')} onClick={() => setSettings({ autoPip: !settings.autoPip })} aria-label="Automatic Picture-in-Picture" />
+        </Row>
+      </div>
+
+      <div className="card" style={{ marginBottom: 16 }}>
         <h3 style={{ marginBottom: 8 }}>Privacy & security</h3>
         <Row label="App lock (PIN)">
           <div className="row" style={{ gap: 8 }}>
@@ -240,6 +255,9 @@ export default function Settings() {
               {isNative() ? 'The native media bridge is not available in this build.' : `Requires the ${nativePlatform() === 'web' ? 'Android or iOS' : nativePlatform()} app. The web build uses folder access and file pickers above.`}
             </span>
           )}
+        </Row>
+        <Row label="Folder browser">
+          <button className="btn btn-ghost" onClick={() => navigate('/files')}><FolderOpen size={14} /> Open folders</button>
         </Row>
         <Row label="Add device folder">
           <div className="row" style={{ gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
@@ -304,26 +322,30 @@ export default function Settings() {
             </div>
           </div>
         )}
+        <details style={{ marginTop: 10 }}>
+          <summary style={{ fontSize: 12, color: 'var(--fg-muted)', cursor: 'pointer' }}>Advanced scan diagnostics</summary>
+          <div style={{ fontSize: 11, color: 'var(--fg-muted)', marginTop: 8, lineHeight: 1.6 }}>
+            <div>Status: {scanState.phase}{scanState.message ? ' — ' + scanState.message : ''}</div>
+            {scanState.detail && <div>{scanState.detail}</div>}
+            {scanState.diagnostics && <div>{describeDiagnostics(scanState.diagnostics)}</div>}
+            {scanState.progress.total > 0 && <div>Thumbnails: {scanState.progress.done} / {scanState.progress.total}</div>}
+            <div>Background updates run quietly. Normal pages never show scan banners.</div>
+            {scanState.permissionDenied && (
+              <button className="btn btn-primary" style={{ marginTop: 6, padding: '5px 10px', fontSize: 12 }} onClick={() => { void nativeOpenSettings() }}>Open Android app settings</button>
+            )}
+          </div>
+        </details>
         <div style={{ fontSize: 11, color: 'var(--fg-muted)', marginTop: 10 }}>
           PLAYORA reads only folders you choose. It never opens private app folders. In Chrome and Edge, folder access is remembered between visits. Other browsers let you pick a folder for the current session.
         </div>
-      </div>
-
-      <div className="card" style={{ marginBottom: 16 }}>
-        <h3 style={{ marginBottom: 8 }}>Modules</h3>
-        {modules.map(m => (
-          <div key={m.path} className="list-row" onClick={() => navigate(m.path)} style={{ cursor: 'pointer' }}>
-            <div style={{ flex: 1, fontSize: 13 }}>{m.label}</div>
-          </div>
-        ))}
       </div>
 
       <div className="card">
         <h3 style={{ marginBottom: 8 }}>About</h3>
         <Row label="App"><span>PLAYORA</span></Row>
         <Row label="Tagline"><span>Music. Videos. Your World.</span></Row>
-        <Row label="Version"><span>4.0.0</span></Row>
-        <Row label="Platform"><span>Web (responsive)</span></Row>
+        <Row label="Version"><span>4.2.0</span></Row>
+        <Row label="Platform"><span>{isNative() ? 'Android app' + (hasNative('getArtworkUrl') ? ' (native features)' : '') : 'Web (responsive)'}</span></Row>
       </div>
     </div>
   )

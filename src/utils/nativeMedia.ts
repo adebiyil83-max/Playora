@@ -4,7 +4,7 @@
 import { useStore } from '../store'
 import { uid } from './format'
 import {
-  hasNative, nativeGetDiagnostics, nativeMediaThumbnail, nativeOpenSettings,
+  hasNative, nativeArtworkUrl, nativeGetDiagnostics, nativeMediaThumbnail, nativeOpenSettings,
   nativeRequestPermission, nativeScanMedia, nativeStreamUrl,
   type NativeMediaItem, type NativeScanDiagnostics,
 } from './native'
@@ -275,13 +275,17 @@ async function doImport(kind: 'audio' | 'video' | 'all', userInitiated: boolean)
         const patch: Partial<Track> = {}
         if (url && existing.url !== url) patch.url = url
         if (!existing.duration && item.duration) patch.duration = item.duration
+        // Upgrade old album-art links to the native embedded-artwork URL.
+        const art = item.uri ? nativeArtworkUrl(item.uri) : null
+        if (art && (!existing.cover || existing.cover.startsWith('content://'))) patch.cover = art
         if (Object.keys(patch).length) audioUpdates.set(existing.id, patch)
         continue
       }
       const p = parseName(fileName)
       let dur = typeof item.duration === 'number' ? item.duration : 0
       if (!dur && !userInitiated) { try { dur = await probeAudio(url) } catch { /* ignore */ } }
-      const albumArt = item.albumId ? ('content://media/external/audio/albumart/' + item.albumId) : null
+      const nativeArt = item.uri ? nativeArtworkUrl(item.uri) : null
+      const albumArt = nativeArt || (item.albumId ? ('content://media/external/audio/albumart/' + item.albumId) : null)
       newTracks.push({
         id: uid(),
         name: item.title || p.name,

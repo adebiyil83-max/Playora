@@ -4,7 +4,7 @@
 // notification, lock-screen, headset and Bluetooth actions to it (through the native
 // Android media session when present).
 import {
-  hasNative, nativeStartMediaSession, nativeUpdateMediaSession, nativeStopMediaSession,
+  hasNative, nativeUpdateMediaSessionInfo, nativeStopMediaSession,
 } from '../utils/native'
 
 type BgAudio = {
@@ -18,13 +18,33 @@ type BgAudio = {
 }
 
 let bg: BgAudio | null = null
+let lastProgressSync = 0
 
 function syncSession() {
   if (!bg) return
-  if (hasNative('updateMediaSession')) {
-    try { nativeUpdateMediaSession(bg.title, !bg.audio.paused, !!bg.prevId, !!bg.nextId) } catch { /* ignore */ }
+  const a = bg.audio
+  if (hasNative('updateMediaSessionInfo')) {
+    try {
+      nativeUpdateMediaSessionInfo({
+        title: bg.title, artist: 'PLAYORA Video', playing: !a.paused,
+        hasPrev: !!bg.prevId, hasNext: !!bg.nextId, kind: 'video',
+        positionMs: Math.round((isFinite(a.currentTime) ? a.currentTime : 0) * 1000),
+        durationMs: Math.round((isFinite(a.duration) ? a.duration : 0) * 1000),
+      })
+    } catch { /* ignore */ }
+    try {
+      const w = window as any
+      if (w.PlayoraNative && typeof w.PlayoraNative.updateWidget === 'function') {
+        w.PlayoraNative.updateWidget(JSON.stringify({
+          kind: 'video', title: bg.title, artist: 'PLAYORA Video', playing: !a.paused,
+          hasPrev: !!bg.prevId, hasNext: !!bg.nextId,
+          position: isFinite(a.currentTime) ? a.currentTime : 0,
+          duration: isFinite(a.duration) ? a.duration : 0,
+        }))
+      }
+    } catch { /* ignore */ }
   }
-  try { bg.onState(!bg.audio.paused) } catch { /* ignore */ }
+  try { bg.onState(!a.paused) } catch { /* ignore */ }
 }
 
 function handleAction(action: string) {
@@ -33,7 +53,10 @@ function handleAction(action: string) {
   try {
     if (action === 'play') cur.audio.play().catch(() => {})
     else if (action === 'pause') cur.audio.pause()
-    else if (action === 'next' && cur.nextId) {
+    else if (action.startsWith('seek:')) {
+      const sec = +action.slice(5)
+      if (isFinite(sec) && sec >= 0) { try { cur.audio.currentTime = sec } catch { /* ignore */ } }
+    } else if (action === 'next' && cur.nextId) {
       const id = cur.nextId
       const nav = cur.onNav
       stopBackgroundAudio(true)
@@ -58,7 +81,11 @@ export function ensureMediaActionHandler() {
       try { playerHandler(action) } catch { /* ignore */ }
       return
     }
-    handleAction(action)
+    if (bg) { handleAction(action); return }
+    const musicHandler = w.__playoraMusicAction
+    if (typeof musicHandler === 'function') {
+      try { musicHandler(action) } catch { /* ignore */ }
+    }
   }
 }
 
@@ -130,12 +157,23 @@ export function startBackgroundAudio(opts: {
       onNav: opts.onNav,
       onState: opts.onState || (() => { /* ignore */ }),
     }
+    lastProgressSync = 0
     audio.addEventListener('play', syncSession)
     audio.addEventListener('pause', syncSession)
+    audio.addEventListener('timeupdate', () => {
+      const now = Date.now()
+      if (now - lastProgressSync > 1500) { lastProgressSync = now; syncSession() }
+    })
     audio.addEventListener('ended', () => { stopBackgroundAudio(true) })
     if (opts.playing) audio.play().catch(() => { /* ignore */ })
-    if (hasNative('startMediaSession')) {
-      try { nativeStartMediaSession(opts.title, opts.playing, !!opts.prevId, !!opts.nextId) } catch { /* ignore */ }
+    if (hasNative('startMediaSessionInfo')) {
+      try {
+        nativeUpdateMediaSessionInfo({
+          title: opts.title, artist: 'PLAYORA Video', playing: opts.playing,
+          hasPrev: !!opts.prevId, hasNext: !!opts.nextId, kind: 'video',
+          positionMs: Math.round((opts.position || 0) * 1000),
+        }, true)
+      } catch { /* ignore */ }
     }
     syncSession()
   } catch { /* ignore */ }

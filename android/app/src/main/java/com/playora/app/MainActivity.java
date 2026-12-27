@@ -1,7 +1,10 @@
 package com.playora.app;
 
 import android.app.Activity;
+import android.app.PendingIntent;
+import android.app.RecoverableSecurityException;
 import android.content.ContentResolver;
+import android.content.res.Configuration;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
@@ -15,6 +18,8 @@ import android.os.Looper;
 import android.view.WindowManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -24,6 +29,7 @@ import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.util.Base64;
 import android.util.Log;
+import android.util.Rational;
 import android.util.Size;
 import android.view.ViewGroup;
 import android.webkit.ConsoleMessage;
@@ -39,6 +45,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
 import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.IntentSenderRequest;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
@@ -49,12 +56,17 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URL;
+import java.security.MessageDigest;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -217,6 +229,31 @@ public class MainActivity extends AppCompatActivity {
                 }
             });
 
+    // ---- Picture-in-Picture state ----
+    private boolean pipAuto = false;
+    private int pipW = 16;
+    private int pipH = 9;
+
+    // ---- MediaStore delete: user confirmation through Android's delete screen ----
+    private String pendingDeleteUri = null;
+    private String pendingDeleteRequestId = null;
+
+    private final ActivityResultLauncher<IntentSenderRequest> deleteLauncher =
+            registerForActivityResult(new ActivityResultContracts.StartIntentSenderForResult(), result -> {
+                String uriStr = pendingDeleteUri;
+                String rid = pendingDeleteRequestId;
+                pendingDeleteUri = null;
+                pendingDeleteRequestId = null;
+                if (uriStr == null) return;
+                if (result.getResultCode() == Activity.RESULT_OK) {
+                    deleteMediaNow(uriStr, rid, true);
+                } else {
+                    evalJs("window.__playoraDeleteResult && window.__playoraDeleteResult("
+                            + JSONObject.quote(rid == null ? "" : rid) + ", false, "
+                            + JSONObject.quote("Deletion was cancelled.") + ")");
+                }
+            });
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -326,16 +363,11 @@ public class MainActivity extends AppCompatActivity {
         List<String> perms = new ArrayList<>();
         boolean wantAudio = "audio".equals(kind) || "all".equals(kind);
         boolean wantVideo = "video".equals(kind) || "all".equals(kind);
-        if (Build.VERSION.SDK_INT >= 34) {
-            if (wantAudio) perms.add(PERM_AUDIO);
-            if (wantVideo) {
-                perms.add(PERM_VIDEO);
-                perms.add(PERM_SELECTED);
-            }
-        } else if (Build.VERSION.SDK_INT >= 33) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            // Android 13+: READ_MEDIA_AUDIO and READ_MEDIA_VIDEO. On Android 14 the system
+            // adds READ_MEDIA_VISUAL_USER_SELECTED itself when the user picks "Select".
             if (wantAudio) perms.add(PERM_AUDIO);
             if (wantVideo) perms.add(PERM_VIDEO);
-            if ("all".equals(kind)) perms.add(PERM_IMAGES);
         } else {
             perms.add(PERM_STORAGE);
         }
@@ -360,10 +392,15 @@ public class MainActivity extends AppCompatActivity {
 
     /** True when the media collection for this kind can be read (full or limited access). */
     private boolean mediaAllowed(String kind) {
-        if (allGranted(permsFor(kind))) return true;
-        if (isLimitedVisual(kind)) return true;
-        if (Build.VERSION.SDK_INT >= 33 && "audio".equals(kind)) return granted(PERM_AUDIO);
-        return false;
+        boolean wantsAudio = "audio".equals(kind) || "all".equals(kind);
+        boolean wantsVideo = "video".equals(kind) || "all".equals(kind);
+        if (Build.VERSION.SDK_INT >= 33) {
+            boolean audioOk = !wantsAudio || granted(PERM_AUDIO);
+            // Android 14 "Allow all" grants READ_MEDIA_VIDEO only; "Select" grants USER_SELECTED only.
+            boolean videoOk = !wantsVideo || granted(PERM_VIDEO) || (Build.VERSION.SDK_INT >= 34 && granted(PERM_SELECTED));
+            return audioOk && videoOk;
+        }
+        return granted(PERM_STORAGE);
     }
 
     private JSONObject permissionInfo(String kind) {
@@ -570,6 +607,12 @@ public class MainActivity extends AppCompatActivity {
             }
             if (uriParam == null) {
                 writeHttp(out, 400, "Bad Request", "Content-Length: 0\r\n", null);
+                sock.close();
+                return;
+            }
+
+            if (target.startsWith("/art")) {
+                serveArtwork(out, uriParam);
                 sock.close();
                 return;
             }
@@ -1282,6 +1325,218 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
+        /** Local cached artwork URL for embedded album art of a content URI. */
+        @JavascriptInterface
+        public String getArtworkUrl(String uriStr) {
+            if (uriStr == null || uriStr.isEmpty() || !uriStr.startsWith("content://")) return null;
+            ensureMediaServer();
+            if (mediaPort <= 0) return null;
+            try {
+                return "http://127.0.0.1:" + mediaPort + "/art?u=" + URLEncoder.encode(uriStr, "UTF-8");
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        /** True when this phone supports Android Picture-in-Picture. */
+        @JavascriptInterface
+        public boolean isPipSupported() {
+            return supportsPip();
+        }
+
+        @JavascriptInterface
+        public void enterPip(final int width, final int height) {
+            runOnUiThread(() -> enterPipNow(width, height));
+        }
+
+        /** Automatic PiP when the user presses Home while the video plays. */
+        @JavascriptInterface
+        public void setPipAuto(final boolean active, final int width, final int height) {
+            pipAuto = active;
+            if (width > 0) pipW = width;
+            if (height > 0) pipH = height;
+        }
+
+        /** Async HTTP request for subtitle search and downloads. Answer: window.__playoraHttpResult(id, status, body). */
+        @JavascriptInterface
+        public void startHttpRequest(final String requestId, final String method, final String url,
+                                     final String headersJson, final String body) {
+            final String rid = requestId == null ? "" : requestId;
+            try {
+                bgPool.execute(() -> {
+                    int status = 0;
+                    String text = "";
+                    HttpURLConnection conn = null;
+                    try {
+                        URL u = new URL(url);
+                        conn = (HttpURLConnection) u.openConnection();
+                        conn.setRequestMethod(method == null || method.isEmpty() ? "GET" : method.toUpperCase(Locale.US));
+                        conn.setConnectTimeout(15000);
+                        conn.setReadTimeout(30000);
+                        conn.setInstanceFollowRedirects(true);
+                        conn.setRequestProperty("User-Agent", "PLAYORA v4.3.0");
+                        if (headersJson != null && !headersJson.isEmpty()) {
+                            JSONObject h = new JSONObject(headersJson);
+                            java.util.Iterator<String> it = h.keys();
+                            while (it.hasNext()) {
+                                String k = it.next();
+                                if (k.equalsIgnoreCase("User-Agent") || k.equalsIgnoreCase("Accept-Encoding")) continue;
+                                conn.setRequestProperty(k, h.optString(k));
+                            }
+                        }
+                        if (body != null && !body.isEmpty() && !"GET".equalsIgnoreCase(conn.getRequestMethod())) {
+                            conn.setDoOutput(true);
+                            byte[] b = body.getBytes(StandardCharsets.UTF_8);
+                            try { conn.setFixedLengthStreamingMode(b.length); } catch (Exception e) { /* ignore */ }
+                            OutputStream os = conn.getOutputStream();
+                            os.write(b);
+                            os.close();
+                        }
+                        status = conn.getResponseCode();
+                        InputStream is = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                        if (is != null) {
+                            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                            byte[] buf = new byte[16384];
+                            int n;
+                            int total = 0;
+                            while ((n = is.read(buf)) > 0) {
+                                total += n;
+                                if (total > 4 * 1024 * 1024) break;
+                                bos.write(buf, 0, n);
+                            }
+                            is.close();
+                            text = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "http request failed: " + t.getMessage());
+                        status = 0;
+                        text = "";
+                    } finally {
+                        try { if (conn != null) conn.disconnect(); } catch (Exception e) { /* ignore */ }
+                    }
+                    evalJs("window.__playoraHttpResult && window.__playoraHttpResult("
+                            + JSONObject.quote(rid) + ", " + status + ", " + JSONObject.quote(text) + ")");
+                });
+            } catch (Throwable t) {
+                evalJs("window.__playoraHttpResult && window.__playoraHttpResult("
+                        + JSONObject.quote(rid) + ", 0, \"\")");
+            }
+        }
+
+        /** Lists embedded subtitle tracks of a video file. Answer: window.__playoraSubTitlesResult(id, json). */
+        @JavascriptInterface
+        public void startSubtitleTracks(final String uriStr, final String requestId) {
+            final String rid = requestId == null ? "" : requestId;
+            try {
+                bgPool.execute(() -> {
+                    String json = "[]";
+                    try {
+                        java.util.List<SubtitleExtractor.Track> list = SubtitleExtractor.listTracks(MainActivity.this, uriStr);
+                        JSONArray arr = new JSONArray();
+                        for (SubtitleExtractor.Track t : list) {
+                            JSONObject o = new JSONObject();
+                            o.put("index", t.index);
+                            o.put("mime", t.mime);
+                            o.put("language", t.language);
+                            o.put("label", t.label);
+                            arr.put(o);
+                        }
+                        json = arr.toString();
+                        Log.i(TAG, "subtitle tracks=" + arr.length() + " for " + uriStr);
+                    } catch (Throwable t) {
+                        Log.w(TAG, "subtitle track list failed", t);
+                    }
+                    evalJs("window.__playoraSubTitlesResult && window.__playoraSubTitlesResult("
+                            + JSONObject.quote(rid) + ", " + JSONObject.quote(json) + ")");
+                });
+            } catch (Throwable t) {
+                evalJs("window.__playoraSubTitlesResult && window.__playoraSubTitlesResult("
+                        + JSONObject.quote(rid) + ", \"[]\")");
+            }
+        }
+
+        /** Extracts the timed cues of one embedded subtitle track. Answer: window.__playoraSubCuesResult(id, json). */
+        @JavascriptInterface
+        public void startSubtitleCues(final String uriStr, final int trackIndex, final String requestId) {
+            final String rid = requestId == null ? "" : requestId;
+            try {
+                bgPool.execute(() -> {
+                    String json = "[]";
+                    try {
+                        JSONArray arr = SubtitleExtractor.extractCues(MainActivity.this, uriStr, trackIndex);
+                        json = arr.toString();
+                        Log.i(TAG, "subtitle cues=" + arr.length() + " track=" + trackIndex);
+                    } catch (Throwable t) {
+                        Log.w(TAG, "subtitle cue extraction failed", t);
+                    }
+                    evalJs("window.__playoraSubCuesResult && window.__playoraSubCuesResult("
+                            + JSONObject.quote(rid) + ", " + JSONObject.quote(json) + ")");
+                });
+            } catch (Throwable t) {
+                evalJs("window.__playoraSubCuesResult && window.__playoraSubCuesResult("
+                        + JSONObject.quote(rid) + ", \"[]\")");
+            }
+        }
+
+        /** Lists subtitle files (.srt, .vtt, .ass, .ssa) stored next to a device video. */
+        @JavascriptInterface
+        public void startSidecarSubtitles(final String videoUri, final String requestId) {
+            final String rid = requestId == null ? "" : requestId;
+            try {
+                bgPool.execute(() -> {
+                    String json = "[]";
+                    try {
+                        json = sidecarSubtitlesJson(videoUri).toString();
+                    } catch (Throwable t) {
+                        Log.w(TAG, "sidecar subtitle list failed", t);
+                    }
+                    evalJs("window.__playoraSidecarsResult && window.__playoraSidecarsResult("
+                            + JSONObject.quote(rid) + ", " + JSONObject.quote(json) + ")");
+                });
+            } catch (Throwable t) {
+                evalJs("window.__playoraSidecarsResult && window.__playoraSidecarsResult("
+                        + JSONObject.quote(rid) + ", \"[]\")");
+            }
+        }
+
+        /** Full media session update (title, artist, artwork, progress) for music, video, PiP and widgets. */
+        @JavascriptInterface
+        public void startMediaSessionInfo(final String json) {
+            sendPlaybackInfo(json);
+        }
+
+        @JavascriptInterface
+        public void updateMediaSessionInfo(final String json) {
+            sendPlaybackInfo(json);
+        }
+
+        /** Updates the home-screen widgets from JSON. */
+        @JavascriptInterface
+        public void updateWidget(final String json) {
+            try {
+                PlayoraWidget.update(MainActivity.this, json);
+            } catch (Throwable t) {
+                Log.w(TAG, "updateWidget failed", t);
+            }
+        }
+
+        /** Deletes a media file through MediaStore, with Android confirmation when required. */
+        @JavascriptInterface
+        public void deleteMedia(final String uriStr, final String requestId) {
+            final String rid = requestId == null ? "" : requestId;
+            if (uriStr == null || !uriStr.startsWith("content://")) {
+                evalJs("window.__playoraDeleteResult && window.__playoraDeleteResult("
+                        + JSONObject.quote(rid) + ", false, " + JSONObject.quote("This item is not a file on the phone.") + ")");
+                return;
+            }
+            try {
+                bgPool.execute(() -> deleteMediaNow(uriStr, rid, false));
+            } catch (Throwable t) {
+                evalJs("window.__playoraDeleteResult && window.__playoraDeleteResult("
+                        + JSONObject.quote(rid) + ", false, " + JSONObject.quote("The delete task could not start.") + ")");
+            }
+        }
+
         /** Saves a PNG screenshot to Pictures/PLAYORA. Returns a message or null. */
         @JavascriptInterface
         public String saveScreenshot(String dataUrl, String name) {
@@ -1309,6 +1564,309 @@ public class MainActivity extends AppCompatActivity {
                 return null;
             }
         }
+    }
+
+    private JSONArray sidecarSubtitlesJson(String videoUri) {
+        JSONArray out = new JSONArray();
+        try {
+            Uri vUri = Uri.parse(videoUri);
+            String displayName = "";
+            String dir = "";
+            Cursor vc = null;
+            try {
+                vc = getContentResolver().query(vUri, null, null, null, null);
+                if (vc != null && vc.moveToFirst()) {
+                    displayName = safeName(vc, vc.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME));
+                    if (Build.VERSION.SDK_INT >= 29 && vc.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH) >= 0) {
+                        dir = safeName(vc, vc.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH));
+                    }
+                    if (dir.isEmpty()) {
+                        String p = safeName(vc, vc.getColumnIndex(MediaStore.MediaColumns.DATA));
+                        int slash = p.lastIndexOf('/');
+                        if (slash > 0) dir = p.substring(0, slash);
+                    }
+                }
+            } catch (Throwable t) {
+                // ignore
+            } finally {
+                try { if (vc != null) vc.close(); } catch (Exception e) { /* ignore */ }
+            }
+            if (displayName.isEmpty()) return out;
+            String base = displayName;
+            int dot = base.lastIndexOf('.');
+            if (dot > 0) base = base.substring(0, dot);
+            String baseLower = base.toLowerCase(Locale.US) + ".";
+            String dirNorm = dir == null ? "" : dir.replaceAll("/+$", "").toLowerCase(Locale.US);
+
+            Uri filesUri = MediaStore.Files.getContentUri("external");
+            List<String> proj = new ArrayList<>();
+            proj.add(MediaStore.Files.FileColumns._ID);
+            proj.add(MediaStore.Files.FileColumns.DISPLAY_NAME);
+            proj.add(MediaStore.Files.FileColumns.DATA);
+            if (Build.VERSION.SDK_INT >= 29) proj.add(MediaStore.MediaColumns.RELATIVE_PATH);
+            Cursor c = null;
+            try {
+                c = getContentResolver().query(filesUri, proj.toArray(new String[0]),
+                        MediaStore.Files.FileColumns.DISPLAY_NAME + " LIKE ?", new String[]{ base + ".%" }, null);
+                if (c != null) {
+                    int idIdx = c.getColumnIndex(MediaStore.Files.FileColumns._ID);
+                    int nameIdx = c.getColumnIndex(MediaStore.Files.FileColumns.DISPLAY_NAME);
+                    int dataIdx = c.getColumnIndex(MediaStore.Files.FileColumns.DATA);
+                    int relIdx = Build.VERSION.SDK_INT >= 29 ? c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH) : -1;
+                    while (c.moveToNext() && out.length() < 20) {
+                        String name = safeName(c, nameIdx);
+                        String low = name.toLowerCase(Locale.US);
+                        if (!low.startsWith(baseLower)) continue;
+                        String ext = low.contains(".") ? low.substring(low.lastIndexOf('.') + 1) : "";
+                        if (!(ext.equals("srt") || ext.equals("vtt") || ext.equals("ass") || ext.equals("ssa") || ext.equals("sub"))) continue;
+                        String itemDir = "";
+                        if (relIdx >= 0) itemDir = safeName(c, relIdx);
+                        if (itemDir.isEmpty()) {
+                            String p = safeName(c, dataIdx);
+                            int slash = p.lastIndexOf('/');
+                            if (slash > 0) itemDir = p.substring(0, slash);
+                        }
+                        String itemDirNorm = itemDir.replaceAll("/+$", "").toLowerCase(Locale.US);
+                        if (!dirNorm.isEmpty() && !itemDirNorm.isEmpty() && !itemDirNorm.equals(dirNorm)) continue;
+                        long id = idIdx >= 0 ? c.getLong(idIdx) : -1;
+                        if (id < 0) continue;
+                        Uri sUri = ContentUris.withAppendedId(filesUri, id);
+                        String sUriStr = sUri.toString();
+                        String url = mediaUrl(sUriStr);
+                        if (url == null) continue;
+                        JSONObject o = new JSONObject();
+                        o.put("name", name);
+                        o.put("uri", sUriStr);
+                        o.put("url", url);
+                        out.put(o);
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "sidecar query failed: " + t.getMessage());
+            } finally {
+                try { if (c != null) c.close(); } catch (Exception e) { /* ignore */ }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "sidecar scan failed", t);
+        }
+        return out;
+    }
+
+    private void deleteMediaNow(final String uriStr, final String rid, final boolean afterConsent) {
+        final String r = rid == null ? "" : rid;
+        try {
+            int rows = getContentResolver().delete(Uri.parse(uriStr), null, null);
+            if (rows > 0) {
+                Log.i(TAG, "media deleted rows=" + rows + " uri=" + uriStr);
+                evalJs("window.__playoraDeleteResult && window.__playoraDeleteResult("
+                        + JSONObject.quote(r) + ", true, " + JSONObject.quote("File deleted from the phone.") + ")");
+                return;
+            }
+        } catch (SecurityException se) {
+            // Android 10: the system returns a recoverable security exception with a consent dialog.
+            if (!afterConsent && Build.VERSION.SDK_INT >= 29 && se instanceof RecoverableSecurityException) {
+                askDeleteConsent(uriStr, r, ((RecoverableSecurityException) se).getUserAction().getActionIntent().getIntentSender());
+                return;
+            }
+            if (!afterConsent && Build.VERSION.SDK_INT >= 30) {
+                try {
+                    PendingIntent pi = MediaStore.createDeleteRequest(getContentResolver(), java.util.Collections.singletonList(Uri.parse(uriStr)));
+                    askDeleteConsent(uriStr, r, pi.getIntentSender());
+                    return;
+                } catch (Throwable t) {
+                    Log.w(TAG, "createDeleteRequest failed: " + t.getMessage());
+                }
+            }
+            Log.w(TAG, "media delete denied: " + se.getMessage());
+            evalJs("window.__playoraDeleteResult && window.__playoraDeleteResult("
+                    + JSONObject.quote(r) + ", false, " + JSONObject.quote("Android did not allow PLAYORA to delete this file.") + ")");
+            return;
+        } catch (Throwable t) {
+            Log.w(TAG, "media delete failed", t);
+            evalJs("window.__playoraDeleteResult && window.__playoraDeleteResult("
+                    + JSONObject.quote(r) + ", false, " + JSONObject.quote("The file could not be deleted.") + ")");
+            return;
+        }
+        Log.w(TAG, "media delete returned 0 rows: " + uriStr);
+        evalJs("window.__playoraDeleteResult && window.__playoraDeleteResult("
+                + JSONObject.quote(r) + ", false, " + JSONObject.quote("Android did not delete the file. It may already be missing.") + ")");
+    }
+
+    private void askDeleteConsent(final String uriStr, final String rid, final android.content.IntentSender sender) {
+        pendingDeleteUri = uriStr;
+        pendingDeleteRequestId = rid;
+        final IntentSenderRequest req = new IntentSenderRequest.Builder(sender).build();
+        runOnUiThread(() -> {
+            try {
+                deleteLauncher.launch(req);
+            } catch (Throwable t) {
+                pendingDeleteUri = null;
+                pendingDeleteRequestId = null;
+                Log.w(TAG, "delete confirmation failed", t);
+                evalJs("window.__playoraDeleteResult && window.__playoraDeleteResult("
+                        + JSONObject.quote(rid == null ? "" : rid) + ", false, " + JSONObject.quote("The Android delete confirmation could not open.") + ")");
+            }
+        });
+    }
+
+    private void sendPlaybackInfo(String json) {
+        try {
+            JSONObject o = json == null ? new JSONObject() : new JSONObject(json);
+            String title = o.optString("title", "PLAYORA");
+            String artist = o.optString("artist", "");
+            String album = o.optString("album", "");
+            boolean playing = o.optBoolean("playing", false);
+            boolean hasPrev = o.optBoolean("hasPrev", false);
+            boolean hasNext = o.optBoolean("hasNext", false);
+            String artwork = resolveArtworkUri(o.optString("artwork", ""));
+            long pos = o.optLong("positionMs", 0);
+            long dur = o.optLong("durationMs", 0);
+            String kind = o.optString("kind", "music");
+            Intent i = new Intent(this, PlaybackService.class);
+            i.setAction(PlaybackService.ACTION_UPDATE);
+            i.putExtra(PlaybackService.EXTRA_TITLE, title == null || title.isEmpty() ? "PLAYORA" : title);
+            i.putExtra(PlaybackService.EXTRA_ARTIST, artist);
+            i.putExtra(PlaybackService.EXTRA_ALBUM, album);
+            i.putExtra(PlaybackService.EXTRA_PLAYING, playing);
+            i.putExtra(PlaybackService.EXTRA_HAS_PREV, hasPrev);
+            i.putExtra(PlaybackService.EXTRA_HAS_NEXT, hasNext);
+            i.putExtra(PlaybackService.EXTRA_ARTWORK, artwork);
+            i.putExtra(PlaybackService.EXTRA_POSITION, pos);
+            i.putExtra(PlaybackService.EXTRA_DURATION, dur);
+            i.putExtra(PlaybackService.EXTRA_KIND, kind);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
+        } catch (Throwable t) {
+            Log.w(TAG, "sendPlaybackInfo failed", t);
+        }
+    }
+
+    private String resolveArtworkUri(String art) {
+        if (art == null || art.isEmpty()) return "";
+        if (art.startsWith("http://127.0.0.1") && art.contains("/art?u=")) {
+            try {
+                int idx = art.indexOf("/art?u=");
+                return URLDecoder.decode(art.substring(idx + 7), "UTF-8");
+            } catch (Exception e) {
+                return "";
+            }
+        }
+        return art;
+    }
+
+    private boolean supportsPip() {
+        try {
+            return Build.VERSION.SDK_INT >= 26
+                    && getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private void enterPipNow(int width, int height) {
+        if (Build.VERSION.SDK_INT < 26 || !supportsPip()) return;
+        try {
+            if (width <= 0) width = 16;
+            if (height <= 0) height = 9;
+            float ratio = (float) width / (float) height;
+            if (ratio < 0.42f) ratio = 0.42f;
+            if (ratio > 2.35f) ratio = 2.35f;
+            Rational aspect = new Rational(Math.round(ratio * 10000f), 10000);
+            android.app.PictureInPictureParams params = new android.app.PictureInPictureParams.Builder()
+                    .setAspectRatio(aspect)
+                    .build();
+            enterPictureInPictureMode(params);
+            Log.i(TAG, "entering PiP " + width + "x" + height);
+        } catch (Throwable t) {
+            Log.w(TAG, "enterPip failed", t);
+        }
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        try {
+            if (pipAuto && supportsPip()) enterPipNow(pipW, pipH);
+        } catch (Throwable t) {
+            Log.w(TAG, "auto PiP failed", t);
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        Log.i(TAG, "pip mode=" + isInPictureInPictureMode);
+        evalJs("window.__playoraPipChanged && window.__playoraPipChanged(" + isInPictureInPictureMode + ")");
+    }
+
+    private File artworkCacheFile(String uriStr) {
+        try {
+            File dir = new File(getCacheDir(), "art");
+            if (!dir.exists()) dir.mkdirs();
+            MessageDigest md = MessageDigest.getInstance("SHA-1");
+            byte[] d = md.digest(uriStr.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : d) sb.append(String.format(Locale.US, "%02x", b));
+            return new File(dir, sb.toString() + ".jpg");
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static byte[] readFileBytes(File file) throws Exception {
+        FileInputStream fis = new FileInputStream(file);
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = fis.read(buf)) > 0) bos.write(buf, 0, n);
+            return bos.toByteArray();
+        } finally {
+            try { fis.close(); } catch (Exception e) { /* ignore */ }
+        }
+    }
+
+    /** Serves cached embedded album artwork as JPEG for the WebView. */
+    private void serveArtwork(OutputStream out, String uriStr) throws Exception {
+        File file = artworkCacheFile(uriStr);
+        if (file == null) {
+            writeHttp(out, 404, "Not Found", "Content-Length: 0\r\n", null);
+            return;
+        }
+        if (!file.exists()) {
+            Bitmap bmp = null;
+            MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+            try {
+                mmr.setDataSource(this, Uri.parse(uriStr));
+                byte[] pic = mmr.getEmbeddedPicture();
+                if (pic != null) bmp = BitmapFactory.decodeByteArray(pic, 0, pic.length);
+            } catch (Throwable t) {
+                bmp = null;
+            } finally {
+                try { mmr.release(); } catch (Throwable t) { /* ignore */ }
+            }
+            if (bmp != null) {
+                try {
+                    int max = 512;
+                    int w = bmp.getWidth();
+                    int h = bmp.getHeight();
+                    if (w > max || h > max) {
+                        float scale = Math.min((float) max / w, (float) max / h);
+                        bmp = Bitmap.createScaledBitmap(bmp, Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale)), true);
+                    }
+                    FileOutputStream fos = new FileOutputStream(file);
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 84, fos);
+                    fos.close();
+                } catch (Throwable t) {
+                    Log.w(TAG, "artwork save failed", t);
+                }
+            }
+        }
+        if (!file.exists() || file.length() == 0) {
+            writeHttp(out, 404, "Not Found", "Content-Length: 0\r\nCache-Control: max-age=3600\r\n", null);
+            return;
+        }
+        byte[] data = readFileBytes(file);
+        writeHttp(out, 200, "OK", "Content-Type: image/jpeg\r\nContent-Length: " + data.length + "\r\nCache-Control: max-age=86400\r\n", data);
     }
 
     private String thumbnailDataUrl(String uriStr) {

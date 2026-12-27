@@ -1,8 +1,8 @@
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useStore } from '../store'
 import {
-  Home, Music, Video, ListMusic, Settings, Search, FolderOpen, Sliders, Share2, AudioWaveform,
-  Sparkles, CalendarClock, Layers, Compass,
+  Home, Music, Video, ListMusic, Settings, Search, Sliders, Share2, AudioWaveform,
+  Sparkles, CalendarClock, Layers, Compass, LayoutGrid,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
@@ -12,8 +12,8 @@ const ITEMS: Record<string, { path: string; label: string; Icon: LucideIcon }> =
   '/videos': { path: '/videos', label: 'Videos', Icon: Video },
   '/playlists': { path: '/playlists', label: 'Playlists', Icon: ListMusic },
   '/settings': { path: '/settings', label: 'Settings', Icon: Settings },
+  '/more': { path: '/more', label: 'More', Icon: LayoutGrid },
   '/search': { path: '/search', label: 'Search', Icon: Search },
-  '/files': { path: '/files', label: 'Files', Icon: FolderOpen },
   '/modes': { path: '/modes', label: 'Modes', Icon: Sliders },
   '/share': { path: '/share', label: 'Share', Icon: Share2 },
   '/studio': { path: '/studio', label: 'Studio', Icon: AudioWaveform },
@@ -23,7 +23,7 @@ const ITEMS: Record<string, { path: string; label: string; Icon: LucideIcon }> =
   '/music-discovery': { path: '/music-discovery', label: 'Discover', Icon: Compass },
 }
 
-const DEFAULT = ['/', '/music', '/videos', '/playlists', '/settings']
+const DEFAULT = ['/', '/music', '/videos', '/playlists', '/more']
 
 export default function BottomNav() {
   const loc = useLocation()

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useStore } from '../store'
 import { audioBus } from '../utils/audioBus'
-import { nativeUpdateWidget } from '../utils/native'
+import { hasNative, nativeUpdateMediaSessionInfo, nativeUpdateWidget } from '../utils/native'
 
 const PRESET_GAINS: Record<string, number[]> = {
   'Flat': [0,0,0,0,0,0,0,0,0,0],
@@ -144,7 +144,22 @@ export default function AudioEngine() {
     if (!a || !track) return
     if (isPlaying) {
       ctxRef.current?.resume()
-      a.play().catch(() => useStore.getState().setIsPlaying(false))
+      const p = a.play()
+      if (p && typeof p.catch === 'function') {
+        p.catch((err: any) => {
+          // AbortError happens when a new source replaces the old one. Never stop playback for it.
+          if (err && err.name === 'AbortError') return
+          const tid = track.id
+          const retry = () => {
+            if (useStore.getState().player.currentTrackId !== tid) return
+            a.play().catch(() => {
+              if (useStore.getState().player.currentTrackId === tid) useStore.getState().setIsPlaying(false)
+            })
+          }
+          if (a.readyState >= 2) window.setTimeout(retry, 120)
+          else a.addEventListener('canplay', retry, { once: true })
+        })
+      }
     } else {
       a.pause()
     }
@@ -287,15 +302,90 @@ export default function AudioEngine() {
     } catch {}
   }, [currentTrackId, isPlaying, track?.name, track?.artist, track?.album, track?.cover])
 
-  // home-screen widget update (native bridge) when the current track changes
+  // Home-screen widget + device media session (notification, lock screen, Bluetooth) for music.
   useEffect(() => {
     if (!track) return
+    const st = useStore.getState()
+    const p = st.player
+    const list = p.queue.map(id => st.tracks.find(t => t.id === id)).filter(Boolean) as any[]
+    const idx = list.findIndex(t => t.id === track.id)
+    const hasPrev = idx > 0 || p.repeat === 'all'
+    const hasNext = (idx >= 0 && idx < list.length - 1) || p.repeat !== 'off'
+    const artwork = track.cover && track.cover.length < 200000 ? track.cover : null
     void nativeUpdateWidget({
-      title: track.name, artist: track.artist, album: track.album, isPlaying,
-      cover: track.cover ? track.cover.slice(0, 2000) : null,
-      queueLength: useStore.getState().player.queue.length,
+      kind: 'music', title: track.name, artist: track.artist, album: track.album, playing: isPlaying,
+      hasPrev, hasNext, cover: artwork,
+      position: p.position || 0, duration: p.duration || track.duration || 0,
+      queueLength: p.queue.length,
     })
+    if (hasNative('updateMediaSessionInfo')) {
+      try {
+        nativeUpdateMediaSessionInfo({
+          title: track.name, artist: track.artist, album: track.album, playing: isPlaying,
+          hasPrev, hasNext, artwork, positionMs: Math.round((p.position || 0) * 1000),
+          durationMs: Math.round((p.duration || track.duration || 0) * 1000), kind: 'music',
+        }, true)
+      } catch { /* ignore */ }
+    }
   }, [track?.id, track?.name, track?.artist, isPlaying])
+
+  // Routes notification, lock-screen and headset buttons to the music player.
+  useEffect(() => {
+    const w = window as any
+    const handler = (action: string) => {
+      const st = useStore.getState()
+      if (action === 'play') st.setIsPlaying(true)
+      else if (action === 'pause') st.setIsPlaying(false)
+      else if (action === 'next') st.next()
+      else if (action === 'prev') st.prev()
+      else if (action.startsWith('seek:')) {
+        const sec = +action.slice(5)
+        if (isFinite(sec) && sec >= 0) {
+          const a = audioRef.current
+          if (a) { try { a.currentTime = sec } catch { /* ignore */ } }
+          st.setPosition(sec)
+        }
+      }
+    }
+    w.__playoraMusicAction = handler
+    return () => { if (w.__playoraMusicAction === handler) delete w.__playoraMusicAction }
+  }, [])
+
+  // Keeps notification, lock-screen and widget progress in step with the music.
+  useEffect(() => {
+    if (!track) return
+    let lastWidget = 0
+    const timer = window.setInterval(() => {
+      const st = useStore.getState()
+      const t = st.tracks.find(x => x.id === st.player.currentTrackId)
+      if (!t) return
+      const p = st.player
+      if (hasNative('updateMediaSessionInfo')) {
+        try {
+          nativeUpdateMediaSessionInfo({
+            title: t.name, artist: t.artist, album: t.album, playing: p.isPlaying,
+            positionMs: Math.round((p.position || 0) * 1000),
+            durationMs: Math.round((p.duration || t.duration || 0) * 1000), kind: 'music',
+          })
+        } catch { /* ignore */ }
+      }
+      const now = Date.now()
+      if (p.isPlaying && now - lastWidget > 3000) {
+        lastWidget = now
+        void nativeUpdateWidget({ kind: 'music', title: t.name, artist: t.artist, album: t.album, playing: true, position: p.position || 0, duration: p.duration || t.duration || 0 })
+      }
+    }, 1500)
+    return () => window.clearInterval(timer)
+  }, [track?.id])
+
+  // Stop the device media session when there is no current song.
+  useEffect(() => {
+    if (track) return
+    const w = window as any
+    if (w.PlayoraNative && typeof w.PlayoraNative.stopMediaSession === 'function') {
+      try { w.PlayoraNative.stopMediaSession() } catch { /* ignore */ }
+    }
+  }, [track?.id])
 
   // apply EQ gains (+ headphone profile trim)
   useEffect(() => {
@@ -339,12 +429,23 @@ export default function AudioEngine() {
   return (
     <audio
       ref={audioRef}
+      data-playora-engine="1"
       onLoadedMetadata={() => {
         const a = audioRef.current
         if (a) useStore.getState().setDuration(a.duration || 0)
       }}
       onEnded={() => {
-        useStore.getState().next()
+        const a = audioRef.current
+        const st = useStore.getState()
+        const beforeId = st.player.currentTrackId
+        if (a) { try { a.currentTime = 0 } catch { /* ignore */ } }
+        st.setPosition(0)
+        st.next()
+        const after = useStore.getState().player
+        // Repeat-one and single track queues: restart the same song.
+        if (a && after.currentTrackId === beforeId && after.isPlaying) {
+          a.play().catch(() => { /* ignore */ })
+        }
       }}
       onError={() => {
         useStore.getState().setIsPlaying(false)

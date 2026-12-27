@@ -5,7 +5,9 @@ import { formatTime, formatBytes } from '../utils/format'
 import { addSessionRoot } from '../utils/device'
 import { nativeMediaSupported } from '../utils/nativeMedia'
 import type { Track } from '../types'
-import { Heart, Trash2, Upload, Search, Music2, FolderOpen, ArrowLeft, Disc3, User, RefreshCw, Play, Shuffle, ListPlus, AudioLines } from 'lucide-react'
+import { Heart, Trash2, Upload, Search, ArrowLeft, Play, Shuffle, ListPlus } from 'lucide-react'
+import TrackArt from '../components/TrackArt'
+import { mediaContentUri, nativeDeleteMedia } from '../utils/native'
 
 const VIEWS = [
   { id: 'songs', label: 'All Songs' },
@@ -45,7 +47,22 @@ export default function Music() {
   const [view, setView] = useState<View>('songs')
   const [drill, setDrill] = useState<string | null>(null)
   const [toast, setToast] = useState('')
-  const flash = (m: string) => { setToast(m); window.setTimeout(() => setToast(''), 2200) }
+  const flash = (m: string, ms = 2200) => { setToast(m); window.setTimeout(() => setToast(''), ms) }
+
+  const deleteFile = async (t: Track) => {
+    if (!window.confirm(`Delete "${t.name}" from your phone?\n\nThis removes the music file from the device. Android will ask you to confirm.`)) return
+    const uri = mediaContentUri(t.url)
+    if (!uri) { flash('This song is not a file on the phone.', 4000); return }
+    flash('Waiting for Android to confirm the deletion…', 30000)
+    const res = await nativeDeleteMedia(uri)
+    if (res.ok) {
+      removeTrack(t.id)
+      flash('Deleted: ' + t.name, 5000)
+      void import('../utils/nativeMedia').then(m => m.importNativeMedia('audio', { userInitiated: true })).catch(() => {})
+    } else {
+      flash(res.message || 'The file was not deleted.', 5000)
+    }
+  }
 
   const matches = (t: Track) => {
     const low = q.trim().toLowerCase()
@@ -109,9 +126,6 @@ export default function Music() {
     <div className="fade-in">
       <div className="section-header" style={{ flexWrap: 'wrap', gap: 8 }}>
         <h2 className="section-title" style={{ marginRight: 'auto' }}>Music Library</h2>
-        <button className="btn btn-ghost" onClick={() => navigate('/files')} title="Open File Manager and scan device folders">
-          <FolderOpen size={16} /> File Manager
-        </button>
         <button className="btn btn-primary" onClick={() => fileRef.current?.click()}>
           <Upload size={16} /> Add music
         </button>
@@ -145,8 +159,8 @@ export default function Music() {
           {nativeMediaSupported()
             ? 'No music in the library yet. PLAYORA scans the phone once after install and keeps the library updated automatically. If your music is on an SD card, make sure Android Music and audio permission is allowed.'
             : roots.length === 0
-              ? 'No music found yet. Open the File Manager and add your Music folder (or SD card folder). PLAYORA scans it automatically.'
-              : 'Folders are connected but no music is in the library yet. Press Rescan in the File Manager.'}
+              ? 'No music found yet. Add your music folder in Settings → Device storage & files. PLAYORA scans it automatically.'
+              : 'Folders are connected but no music is in the library yet. Press Refresh media library in Settings.'}
         </div>
       )}
 
@@ -168,14 +182,14 @@ export default function Music() {
         groups.length === 0 ? (
           <div className="empty">
             <h3>No {groupLabel.toLowerCase()}s yet</h3>
-            <p>Add music or connect a device folder in the File Manager.</p>
+            <p>Add music or connect a device folder in Settings → Device storage &amp; files.</p>
           </div>
         ) : (
           <div className="grid">
             {groups.map(g => (
               <div key={g.key} className="card media-card" onClick={() => setDrill(g.key)}>
                 <div className="media-thumb" style={{ position: 'relative' }}>
-                  {g.cover ? <img src={g.cover} alt="" /> : view === 'artists' ? <User size={28} color="var(--fg-muted)" /> : view === 'folders' ? <FolderOpen size={28} color="var(--fg-muted)" /> : view === 'genres' ? <AudioLines size={28} color="var(--fg-muted)" /> : <Disc3 size={28} color="var(--fg-muted)" />}
+                  <TrackArt cover={g.cover} />
                   <button
                     className="btn-icon"
                     aria-label={'Play ' + g.key}
@@ -204,7 +218,7 @@ export default function Music() {
           </p>
           {tracks.length === 0 && (
             <div className="row" style={{ gap: 8, justifyContent: 'center', marginTop: 10 }}>
-              <button className="btn btn-primary" onClick={() => navigate('/files')}><RefreshCw size={15} /> Open File Manager</button>
+              <button className="btn btn-primary" onClick={() => { navigate('/settings'); }}><Upload size={15} /> Scan device in Settings</button>
               <button className="btn btn-ghost" onClick={() => fileRef.current?.click()}><Upload size={15} /> Add music</button>
             </div>
           )}
@@ -224,7 +238,7 @@ export default function Music() {
             {filtered.map(t => (
               <div key={t.id} className="list-row" onClick={() => playTrack(t.id, filtered.map(x => x.id))} style={{ cursor: 'pointer' }}>
                 <div className="thumb">
-                  {t.cover ? <img src={t.cover} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: 'inherit' }} /> : <Music2 size={20} color="var(--fg-muted)" />}
+                  <TrackArt cover={t.cover} track={t} />
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontWeight: 600, fontSize: 14, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{t.name}</div>
@@ -241,11 +255,15 @@ export default function Music() {
                 <button className="btn-icon" onClick={e => { e.stopPropagation(); toggleFav(t.id) }} style={{ color: t.favorite ? 'var(--danger)' : 'inherit' }} aria-label="Favourite">
                   <Heart size={16} fill={t.favorite ? 'currentColor' : 'none'} />
                 </button>
-                {t.source !== 'device' && (
-                  <button className="btn-icon" onClick={e => { e.stopPropagation(); removeTrack(t.id) }} aria-label="Remove from library">
-                    <Trash2 size={16} />
-                  </button>
-                )}
+                <button
+                  className="btn-icon"
+                  onClick={e => { e.stopPropagation(); if (t.source === 'device') void deleteFile(t); else removeTrack(t.id) }}
+                  aria-label={t.source === 'device' ? 'Delete file from phone' : 'Remove from library'}
+                  title={t.source === 'device' ? 'Delete file from phone' : 'Remove from library'}
+                  style={t.source === 'device' ? { color: 'var(--danger)' } : undefined}
+                >
+                  <Trash2 size={16} />
+                </button>
               </div>
             ))}
           </div>

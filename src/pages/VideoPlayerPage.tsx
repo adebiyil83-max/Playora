@@ -1,13 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useStore } from '../store'
-import { formatTime, parseSrt } from '../utils/format'
+import { formatTime } from '../utils/format'
 import { nextEpisode, previousEpisode, seriesInfoOf, episodeLabel } from '../utils/videoOrg'
 import {
   hasNative, nativeCast, nativeGetVolume, nativeSetVolume, nativeSetScreenBrightness, nativeSetOrientation,
-  nativeStartMediaSession, nativeUpdateMediaSession, nativeStopMediaSession,
-  nativeRequestNotificationPermission, nativeSaveScreenshot,
+  nativeStopMediaSession, nativeRequestNotificationPermission, nativeSaveScreenshot,
+  nativeUpdateMediaSessionInfo, nativeUpdateWidget, nativeIsPipSupported, nativeEnterPip, nativeSetPipAuto,
+  nativeDeleteMedia, mediaContentUri,
 } from '../utils/native'
+import {
+  parseSubtitle, parseMediaName, nativeSubtitleTracks, nativeSubtitleCues, nativeSidecarSubtitles, languageLabel, pickDefaultTrack,
+  saveSubtitleChoice, loadSubtitleChoice, hasSubtitleChoice, saveExternalSubtitle, loadExternalSubtitle,
+  subtitleExtension, type Cue, type EmbeddedSubtitleTrack,
+} from '../utils/subtitles'
+import {
+  searchOnlineSubtitles, downloadSubtitle, SUBTITLE_LANGUAGES, hasSubtitleProviderKey, SubtitleProviderError,
+  type SubtitleSearchResult,
+} from '../utils/openSubtitles'
 import {
   ensureMediaActionHandler, setPlayerActionHandler, backgroundAudioActive, backgroundAudioExists,
   takeBackgroundAudio, startBackgroundAudio, stopBackgroundAudio,
@@ -17,11 +27,21 @@ import {
   AudioLines, CheckCircle2, Circle, BookmarkPlus, Bookmark, SkipForward, SkipBack, Cast, ListVideo, Camera,
   PictureInPicture2, Layers, Moon, Repeat, SlidersHorizontal, FlipHorizontal, Smartphone,
   VolumeX, Volume2, Headphones, Gauge, FastForward, Monitor, AlignLeft, Info, ZoomIn, Subtitles as SubIcon,
+  Search, Download, Globe, Trash2,
 } from 'lucide-react'
 
-type Cue = { start: number; end: number; text: string }
 type Panel = 'speed' | 'cc' | 'audio' | 'aspect' | 'subsync' | 'eq' | null
 type Side = 'left' | 'center' | 'right'
+
+type SubChoice = {
+  key: string
+  label: string
+  language: string
+  source: 'embedded' | 'file' | 'online' | 'texttrack'
+  trackIndex?: number
+  url?: string
+  text?: string
+}
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
 const ZOOMS = [1, 1.25, 1.5, 2]
@@ -45,6 +65,7 @@ export default function VideoPlayerPage() {
   const removeVideoBookmark = useStore(s => s.removeVideoBookmark)
   const toggleWatched = useStore(s => s.toggleVideoWatched)
   const updateVideo = useStore(s => s.updateVideo)
+  const removeVideo = useStore(s => s.removeVideo)
   const playVideo = useStore(s => s.playVideo)
   const settings = useStore(s => s.settings)
   const setSettings = useStore(s => s.setSettings)
@@ -65,6 +86,20 @@ export default function VideoPlayerPage() {
   const [captureMsg, setCaptureMsg] = useState('')
   const [resumePrompt, setResumePrompt] = useState<number | null>(null)
   const [activeSub, setActiveSub] = useState<string>('')
+  const [embeddedTracks, setEmbeddedTracks] = useState<EmbeddedSubtitleTrack[]>([])
+  const [sidecarSubs, setSidecarSubs] = useState<{ name: string; url: string }[]>([])
+  const [textTrackOptions, setTextTrackOptions] = useState<SubChoice[]>([])
+  const [savedSub, setSavedSub] = useState<{ name: string; text: string } | null>(null)
+  const [subStatus, setSubStatus] = useState('')
+  const [onlineOpen, setOnlineOpen] = useState(false)
+  const [onlineQuery, setOnlineQuery] = useState('')
+  const [onlineLang, setOnlineLang] = useState('')
+  const [onlineResults, setOnlineResults] = useState<SubtitleSearchResult[]>([])
+  const [onlineLoading, setOnlineLoading] = useState(false)
+  const [onlineError, setOnlineError] = useState('')
+  const [onlineNote, setOnlineNote] = useState('')
+  const [downloadingId, setDownloadingId] = useState<number | null>(null)
+  const [pipActive, setPipActive] = useState(false)
   const [audioTracks, setAudioTracks] = useState<{ index: number; label: string }[]>([])
   const [activeAudio, setActiveAudio] = useState(0)
   const [mediaError, setMediaError] = useState('')
@@ -133,6 +168,12 @@ export default function VideoPlayerPage() {
   const gestureHudTimer = useRef<number | null>(null)
   const swipeSeekRef = useRef<{ delta: number; target: number; from: number } | null>(null)
   const gestureRef = useRef<{ x: number; y: number; startTime: number; mode: 'none' | 'seek' | 'bright' | 'vol'; startVol: number; startBright: number } | null>(null)
+  const activeSubRef = useRef('')
+  const subOptionsRef = useRef<SubChoice[]>([])
+  const subDiscoveryRef = useRef(0)
+  const sessionStartedRef = useRef(false)
+  const pipActiveRef = useRef(false)
+  pipActiveRef.current = pipActive
 
   durationRef.current = duration
   showControlsRef.current = showControls
@@ -148,28 +189,222 @@ export default function VideoPlayerPage() {
   const prevEp = useMemo(() => (video ? previousEpisode(videos, video) : null), [video?.id, videos])
   const nextEp = useMemo(() => (video ? nextEpisode(videos, video) : null), [video?.id, videos])
 
-  // subtitle options: auto-detected sibling subtitles + any manually chosen one
-  const subtitleOptions: { name: string; url: string }[] = (() => {
-    if (!video) return []
-    const list = [...(video.availableSubtitles || [])]
-    if (video.subtitleUrl && !list.some(s => s.url === video.subtitleUrl)) {
-      list.unshift({ name: video.subtitleName || 'Selected subtitle', url: video.subtitleUrl })
-    }
-    return list
+  // The content:// URI of a device video (needed for embedded subtitle extraction).
+  const contentUri = (() => {
+    if (!video) return null
+    try {
+      const u = new URL(video.url, 'http://localhost')
+      const q = u.searchParams.get('u')
+      if (q && q.startsWith('content://')) return q
+    } catch { /* ignore */ }
+    return video.url.startsWith('content://') ? video.url : null
   })()
 
-  // load cues when the active subtitle changes
-  useEffect(() => {
+  const sidecarLanguage = (name: string): string => {
+    const low = (name || '').toLowerCase()
+    const m = low.match(/[._\-]([a-z]{2,3})[._\-]/) || low.match(/[._\-](english|spanish|french|german|arabic|hindi|portuguese|russian|italian|japanese|korean|chinese|turkish)/)
+    return m ? m[1] : ''
+  }
+
+  // Subtitle list: embedded tracks detected in the file, saved/downloaded subtitle, sidecar files.
+  const subOptions: SubChoice[] = useMemo(() => {
+    const list: SubChoice[] = []
+    for (const t of embeddedTracks) {
+      const lang = t.language ? languageLabel(t.language) : 'Track ' + (t.index + 1)
+      const fmt = t.mime ? (t.mime.split('/').pop() || '').replace('x-', '').toUpperCase() : ''
+      list.push({ key: 'emb:' + t.index, label: lang + (fmt ? ' · ' + fmt : ''), language: t.language || '', source: 'embedded', trackIndex: t.index })
+    }
+    if (savedSub) list.push({ key: 'saved', label: savedSub.name + ' (saved)', language: '', source: 'online', text: savedSub.text })
+    for (const s of sidecarSubs) {
+      if (list.some(x => x.url === s.url)) continue
+      list.push({ key: 'url:' + s.url, label: s.name, language: sidecarLanguage(s.name), source: 'file', url: s.url })
+    }
+    for (const s of video?.availableSubtitles || []) {
+      if (list.some(x => x.url === s.url)) continue
+      list.push({ key: 'url:' + s.url, label: s.name, language: sidecarLanguage(s.name), source: 'file', url: s.url })
+    }
+    if (video?.subtitleUrl && !savedSub && !list.some(x => x.url === video.subtitleUrl)) {
+      list.push({ key: 'url:' + video.subtitleUrl, label: video.subtitleName || 'Sidecar subtitle', language: sidecarLanguage(video.subtitleName || ''), source: 'file', url: video.subtitleUrl })
+    }
+    for (const tt of textTrackOptions) list.push(tt)
+    return list
+  }, [embeddedTracks, sidecarSubs, textTrackOptions, savedSub, video?.id, video?.availableSubtitles, video?.subtitleUrl, video?.subtitleName])
+  subOptionsRef.current = subOptions
+  activeSubRef.current = activeSub
+
+  const loadOption = async (opt: SubChoice | null) => {
+    const key = opt?.key || ''
+    setActiveSub(key)
+    activeSubRef.current = key
     cuesRef.current = []
     setSubtitleText('')
-    if (!activeSub) return
-    let alive = true
-    fetch(activeSub)
-      .then(r => r.text())
-      .then(t => { if (alive) cuesRef.current = parseSrt(t) })
-      .catch(() => {})
-    return () => { alive = false }
-  }, [activeSub])
+    setSubStatus('')
+    if (video) saveSubtitleChoice(video.id, key)
+    if (!opt) return
+    try {
+      let cues: Cue[] = []
+      if (opt.source === 'embedded' && contentUri && opt.trackIndex !== undefined) {
+        cues = await nativeSubtitleCues(contentUri, opt.trackIndex)
+      } else if (opt.source === 'online') {
+        cues = parseSubtitle(opt.text || '')
+      } else if (opt.source === 'texttrack' && opt.trackIndex !== undefined) {
+        const v = vref.current
+        const track = v?.textTracks?.[opt.trackIndex]
+        if (track) {
+          track.mode = 'hidden'
+          const list = track.cues
+          if (list) for (let i = 0; i < list.length; i++) {
+            const c = list[i] as any
+            if (c && typeof c.startTime === 'number' && typeof c.text === 'string') cues.push({ start: c.startTime, end: c.endTime, text: c.text })
+          }
+        }
+      } else if (opt.url) {
+        const res = await fetch(opt.url)
+        cues = parseSubtitle(await res.text())
+      }
+      if (activeSubRef.current !== key) return
+      cuesRef.current = cues
+      if (!cues.length) setSubStatus('No subtitle text could be read from this track. Try another track or load a subtitle file.')
+    } catch {
+      if (activeSubRef.current === key) setSubStatus('This subtitle track could not be loaded.')
+    }
+  }
+
+  const selectSubtitle = (key: string) => {
+    const opt = subOptionsRef.current.find(o => o.key === key) || null
+    void loadOption(opt)
+  }
+
+  /** Detects embedded subtitle tracks when a video opens and selects a sensible default. */
+  const discoverSubtitles = async (videoId: string, contentUriValue: string | null) => {
+    const seq = ++subDiscoveryRef.current
+    const v = vref.current
+    const st = useStore.getState().videos.find(x => x.id === videoId)
+    if (!v || !st) return
+    setEmbeddedTracks([])
+    setSidecarSubs([])
+    setSubStatus('')
+    // HTML5 text tracks exposed by the video element (supported containers).
+    const tt: SubChoice[] = []
+    try {
+      const tracks = v.textTracks
+      for (let i = 0; i < tracks.length; i++) {
+        const t = tracks[i]
+        if (t.kind !== 'subtitles' && t.kind !== 'captions') continue
+        try { t.mode = 'disabled' } catch { /* ignore */ }
+        tt.push({ key: 'tt:' + i, label: (t.label || languageLabel(t.language) || 'Embedded subtitle') + ' · video track', language: t.language || '', source: 'texttrack', trackIndex: i })
+      }
+    } catch { /* ignore */ }
+    setTextTrackOptions(tt)
+
+    // Embedded tracks extracted by the Android app (MKV, MP4, SRT, ASS, SSA, WebVTT and more).
+    let emb: EmbeddedSubtitleTrack[] = []
+    if (contentUriValue && hasNative('startSubtitleTracks')) {
+      try { emb = await nativeSubtitleTracks(contentUriValue) } catch { emb = [] }
+    }
+    if (seq !== subDiscoveryRef.current) return
+    setEmbeddedTracks(emb)
+
+    // Subtitle files stored next to the video (Movie.srt, Movie.en.srt, Movie.ass ...).
+    let sc: { name: string; url: string }[] = []
+    if (contentUriValue && hasNative('startSidecarSubtitles')) {
+      try {
+        const found = await nativeSidecarSubtitles(contentUriValue)
+        sc = found.map(s => ({ name: s.name, url: s.url }))
+      } catch { sc = [] }
+    }
+    if (seq !== subDiscoveryRef.current) return
+    setSidecarSubs(sc)
+
+    const savedExt = loadExternalSubtitle(videoId)
+    if (savedExt) {
+      setSavedSub({ name: savedExt.name, text: savedExt.text })
+      saveSubtitleChoice(videoId, 'saved')
+    } else {
+      setSavedSub(null)
+    }
+
+    // Build the option list locally (state is not updated yet) to pick the default.
+    const all: SubChoice[] = []
+    for (const t of emb) all.push({ key: 'emb:' + t.index, label: t.label, language: t.language || '', source: 'embedded', trackIndex: t.index })
+    if (savedExt) all.push({ key: 'saved', label: savedExt.name, language: '', source: 'online', text: savedExt.text })
+    for (const s of sc) all.push({ key: 'url:' + s.url, label: s.name, language: sidecarLanguage(s.name), source: 'file', url: s.url })
+    for (const s of st.availableSubtitles || []) {
+      if (all.some(x => x.url === s.url)) continue
+      all.push({ key: 'url:' + s.url, label: s.name, language: sidecarLanguage(s.name), source: 'file', url: s.url })
+    }
+    if (st.subtitleUrl && !savedExt && !all.some(x => x.url === st.subtitleUrl)) all.push({ key: 'url:' + st.subtitleUrl, label: st.subtitleName || 'Sidecar subtitle', language: sidecarLanguage(st.subtitleName || ''), source: 'file', url: st.subtitleUrl })
+    for (const t of tt) all.push(t)
+
+    if (hasSubtitleChoice(videoId)) {
+      const saved = loadSubtitleChoice(videoId)
+      const chosen = saved ? all.find(o => o.key === saved) || null : null
+      // An old saved URL option (blob URL from a past session) cannot be reused; fall back to auto.
+      if (saved && !chosen) {
+        await loadOption(savedExt ? (all.find(o => o.key === 'saved') || null) : null)
+      } else {
+        await loadOption(chosen)
+      }
+      return
+    }
+    if (!all.length) return
+    // Subtitles exist in the video: turn them on automatically with the best matching language.
+    const preferred = useStore.getState().settings.language || 'en'
+    const best = pickDefaultTrack(all, preferred)
+    if (best) await loadOption(best)
+  }
+
+  // Online subtitle search result -> download -> load into the video at once.
+  const runOnlineSearch = async () => {
+    if (!video) return
+    setOnlineError(''); setOnlineNote('')
+    const q = (onlineQuery.trim() || parseMediaName(video.name).title)
+    const det = parseMediaName(video.name)
+    setOnlineLoading(true)
+    try {
+      if (!hasSubtitleProviderKey()) {
+        throw new SubtitleProviderError('no_key', 'Add your free OpenSubtitles API key below, then press Search. A key comes from opensubtitles.com (consumer API).')
+      }
+      const res = await searchOnlineSubtitles({ title: q, season: det.season, episode: det.episode, year: det.year, language: onlineLang || undefined })
+      setOnlineResults(res)
+      if (!res.length) setOnlineError('No subtitles found for this title. Try a shorter name or another language.')
+    } catch (e: any) {
+      setOnlineError(e?.message || 'Online subtitle search failed.')
+      setOnlineResults([])
+    } finally { setOnlineLoading(false) }
+  }
+
+  const loadOnlineResult = async (r: SubtitleSearchResult) => {
+    if (!video) return
+    setDownloadingId(r.fileId); setOnlineError(''); setOnlineNote('')
+    try {
+      const file = await downloadSubtitle(r.fileId)
+      const text = file.text || ''
+      if (!parseSubtitle(text).length) {
+        setOnlineError('The downloaded file has no readable subtitle cues.')
+        return
+      }
+      saveExternalSubtitle(video.id, file.fileName + ' · ' + r.languageName, text)
+      const name = file.fileName + ' · ' + r.languageName
+      setSavedSub({ name, text })
+      const opt: SubChoice = { key: 'saved', label: name + ' (saved)', language: r.language, source: 'online', text }
+      await loadOption(opt)
+      setOnlineNote('Loaded ' + r.languageName + ' subtitles into this video.')
+    } catch (e: any) {
+      setOnlineError(e?.message || 'The subtitle could not be downloaded.')
+    } finally { setDownloadingId(null) }
+  }
+
+  // Picture-in-Picture state comes back from Android when the floating window opens or closes.
+  useEffect(() => {
+    const w = window as any
+    w.__playoraPipChanged = (active: boolean) => setPipActive(!!active)
+    return () => {
+      if (w.__playoraPipChanged) delete w.__playoraPipChanged
+      if (hasNative('setPipAuto')) { try { nativeSetPipAuto(false, 16, 9) } catch { /* ignore */ } }
+      if (hasNative('stopMediaSession')) { try { nativeStopMediaSession() } catch { /* ignore */ } }
+    }
+  }, [])
 
   // ---- controls auto-hide: 4 seconds of inactivity while playing ----
   const HIDE_AFTER_MS = 4000
@@ -261,7 +496,9 @@ export default function VideoPlayerPage() {
     setPlaying(false)
     setPosition(video.position || 0)
     setResumePrompt(null)
-    setActiveSub(video.subtitleUrl || '')
+    setActiveSub(''); activeSubRef.current = ''
+    setEmbeddedTracks([]); setSidecarSubs([]); setTextTrackOptions([]); setSavedSub(null); setSubStatus('')
+    setOnlineOpen(false); setOnlineResults([]); setOnlineError(''); setOnlineNote('')
     setAudioTracks([])
     cuesRef.current = []
     setNextUp(null); setCountdown(null); setCastNote('')
@@ -284,6 +521,8 @@ export default function VideoPlayerPage() {
         setAudioTracks(list)
         setActiveAudio(enabled)
       }
+      // Detect embedded subtitles and turn them on when the file contains them.
+      void discoverSubtitles(videoId, contentUri)
       // Resume automatically from the last watched position (or from Background Play).
       const startAt = bgResumeRef.current !== null ? bgResumeRef.current : (video.position || 0)
       bgResumeRef.current = null
@@ -348,6 +587,8 @@ export default function VideoPlayerPage() {
           onNav: (nid) => navigate('/video/' + nid, { replace: true }),
         })
       }
+      if (!handedOverRef.current && hasNative('stopMediaSession')) { try { nativeStopMediaSession() } catch { /* ignore */ } }
+      sessionStartedRef.current = false
       try { v.pause(); v.removeAttribute('src'); v.load() } catch { /* ignore */ }
     }
   }, [video?.id])
@@ -406,36 +647,97 @@ export default function VideoPlayerPage() {
     if (gestureHudTimer.current !== null) window.clearTimeout(gestureHudTimer.current)
   }, [])
 
-  // Background Play: Android media session and action routing (notification, headset, Bluetooth).
+  // Media controls for the mounted video: notification, lock screen, headset, Bluetooth, PiP and widget.
   useEffect(() => {
-    if (!bgPlay || !video) return
+    if (!video) return
     ensureMediaActionHandler()
-    return () => {
-      setPlayerActionHandler(null)
-      if (!handedOverRef.current && hasNative('stopMediaSession')) { try { nativeStopMediaSession() } catch { /* ignore */ } }
-    }
-  }, [bgPlay, video?.id])
+    setPlayerActionHandler((act: string) => {
+      const v = vref.current
+      if (act === 'play') { v?.play().then(() => { setPlaying(true); scheduleHide() }).catch(() => {}); setResumePrompt(null) }
+      else if (act === 'pause') { v?.pause(); setPlaying(false); setShowControls(true) }
+      else if (act === 'next' || act === 'prev') {
+        const list = useStore.getState().videos
+        const idx = list.findIndex(x => x.id === video.id)
+        const target = act === 'next'
+          ? (nextEpisode(list, video) || (idx >= 0 && idx < list.length - 1 ? list[idx + 1] : null))
+          : (previousEpisode(list, video) || (idx > 0 ? list[idx - 1] : null))
+        if (target && target.id !== video.id) goToVideo(target.id)
+      } else if (act.startsWith('seek:')) {
+        const sec = +act.slice(5)
+        if (v && isFinite(sec) && sec >= 0) { try { v.currentTime = sec } catch { /* ignore */ } setPosition(sec) }
+      }
+    })
+    return () => setPlayerActionHandler(null)
+  }, [video?.id, prevEp?.id, nextEp?.id])
 
   useEffect(() => {
-    if (!bgPlay || !video) return
+    if (!video) return
     const list = useStore.getState().videos
     const idx = list.findIndex(x => x.id === video.id)
     const prevT = prevEp || (idx > 0 ? list[idx - 1] : null)
     const nextT = nextEp || (idx >= 0 && idx < list.length - 1 ? list[idx + 1] : null)
     const hasPrev = !!prevT && prevT.id !== video.id
     const hasNext = !!nextT && nextT.id !== video.id
-    setPlayerActionHandler((act: string) => {
+    const send = (start: boolean) => {
       const v = vref.current
-      if (act === 'play') { v?.play().then(() => { setPlaying(true); scheduleHide() }).catch(() => {}); setResumePrompt(null) }
-      else if (act === 'pause') { v?.pause(); setPlaying(false); setShowControls(true) }
-      else if (act === 'next' && hasNext && nextT) goToVideo(nextT.id)
-      else if (act === 'prev' && hasPrev && prevT) goToVideo(prevT.id)
-    })
-    if (hasNative('updateMediaSession')) {
-      try { nativeUpdateMediaSession(video.name, playing, hasPrev, hasNext) } catch { /* ignore */ }
+      const pos = v && isFinite(v.currentTime) ? v.currentTime : position
+      const dur = (v && isFinite(v.duration) ? v.duration : 0) || duration || video.duration || 0
+      const art = video.thumbnail && video.thumbnail.length < 120000 ? video.thumbnail : undefined
+      if (hasNative('updateMediaSessionInfo')) {
+        try {
+          nativeUpdateMediaSessionInfo({
+            title: video.name, artist: 'PLAYORA Video', playing, hasPrev, hasNext, kind: 'video',
+            artwork: art, positionMs: Math.round(pos * 1000), durationMs: Math.round(dur * 1000),
+          }, start)
+          sessionStartedRef.current = true
+        } catch { /* ignore */ }
+      }
+      void nativeUpdateWidget({ kind: 'video', title: video.name, artist: 'PLAYORA Video', playing, hasPrev, hasNext, cover: art || null, position: pos, duration: dur })
     }
-    return () => { setPlayerActionHandler(null) }
-  }, [bgPlay, playing, video?.id, prevEp?.id, nextEp?.id])
+    if (playing || bgPlay) {
+      if (playing && !sessionStartedRef.current) {
+        if (hasNative('requestNotificationPermission')) { try { nativeRequestNotificationPermission() } catch { /* ignore */ } }
+        send(true)
+      } else {
+        send(false)
+      }
+    } else if (sessionStartedRef.current) {
+      send(false)
+    }
+  }, [video?.id, playing, bgPlay, prevEp?.id, nextEp?.id])
+
+  // Progress updates for the notification, PiP controls and video widget (every 1.5 s while active).
+  useEffect(() => {
+    if (!video) return
+    const timer = window.setInterval(() => {
+      if (!playingRef.current && !bgPlayRef.current) return
+      if (bgPlayRef.current && handedOverRef.current) return
+      const v = vref.current
+      if (!v) return
+      const pos = isFinite(v.currentTime) ? v.currentTime : 0
+      const dur = (isFinite(v.duration) ? v.duration : 0) || durationRef.current || video.duration || 0
+      const list = useStore.getState().videos
+      const idx = list.findIndex(x => x.id === video.id)
+      const prevT = prevEp || (idx > 0 ? list[idx - 1] : null)
+      const nextT = nextEp || (idx >= 0 && idx < list.length - 1 ? list[idx + 1] : null)
+      const info = {
+        title: video.name, artist: 'PLAYORA Video', playing: playingRef.current,
+        hasPrev: !!prevT && prevT.id !== video.id, hasNext: !!nextT && nextT.id !== video.id, kind: 'video' as const,
+        positionMs: Math.round(pos * 1000), durationMs: Math.round(dur * 1000),
+      }
+      if (hasNative('updateMediaSessionInfo')) { try { nativeUpdateMediaSessionInfo(info) } catch { /* ignore */ } }
+      void nativeUpdateWidget({ kind: 'video', title: video.name, artist: 'PLAYORA Video', playing: playingRef.current, hasPrev: info.hasPrev, hasNext: info.hasNext, position: pos, duration: dur })
+    }, 1500)
+    return () => window.clearInterval(timer)
+  }, [video?.id, prevEp?.id, nextEp?.id])
+
+  // Automatic Picture-in-Picture when leaving the app while the video plays.
+  useEffect(() => {
+    if (!video || !hasNative('setPipAuto')) return
+    const w = video.width || vref.current?.videoWidth || 16
+    const h = video.height || vref.current?.videoHeight || 9
+    try { nativeSetPipAuto(!!(playing && settings.autoPip), w, h) } catch { /* ignore */ }
+  }, [playing, settings.autoPip, video?.id, video?.width, video?.height])
 
   // Returning from the background: continue playback if the user did not pause it.
   useEffect(() => {
@@ -496,9 +798,19 @@ export default function VideoPlayerPage() {
 
   const togglePip = async () => {
     const v = vref.current as any
+    if (hasNative('enterPip') && nativeIsPipSupported()) {
+      try {
+        if (v && v.paused) { try { await v.play() } catch { /* ignore */ } }
+        await nativeEnterPip(v?.videoWidth || video?.width || 16, v?.videoHeight || video?.height || 9)
+        setCaptureMsg('Picture-in-Picture opened. Press Home to keep watching in the floating window.')
+      } catch { setCaptureMsg('Picture-in-Picture could not be opened on this device.') }
+      bump()
+      return
+    }
     try {
       if (document.pictureInPictureElement) await document.exitPictureInPicture()
-      else await v.requestPictureInPicture()
+      else if (typeof v?.requestPictureInPicture === 'function') await v.requestPictureInPicture()
+      else setCaptureMsg('Picture-in-Picture is not available here. The Android app supports it on Android 8 and newer.')
     } catch { setCaptureMsg('Picture-in-picture is not available in this browser for this video.') }
   }
 
@@ -638,7 +950,11 @@ export default function VideoPlayerPage() {
     const hasNext = !!nextT && nextT.id !== video.id
     if (next) {
       if (hasNative('requestNotificationPermission')) { try { nativeRequestNotificationPermission() } catch { /* ignore */ } }
-      if (hasNative('startMediaSession')) { try { nativeStartMediaSession(video.name, playingRef.current, hasPrev, hasNext) } catch { /* ignore */ } }
+      if (hasNative('updateMediaSessionInfo')) {
+        try {
+          nativeUpdateMediaSessionInfo({ title: video.name, artist: 'PLAYORA Video', playing: playingRef.current, hasPrev, hasNext, kind: 'video' }, true)
+        } catch { /* ignore */ }
+      }
       setCaptureMsg('Background Play on. Audio continues when you leave the player or turn the screen off.')
     } else {
       stopBackgroundAudio(true)
@@ -666,18 +982,29 @@ export default function VideoPlayerPage() {
   const handleSubtitleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0]
     if (!f) return
-    const url = URL.createObjectURL(f)
-    const list = [...(video.availableSubtitles || []), { name: f.name, url }]
-    updateVideo(video.id, { subtitleUrl: url, subtitleName: f.name, availableSubtitles: list })
-    setActiveSub(url)
     e.target.value = ''
+    const ext = subtitleExtension(f.name)
+    if (!['srt', 'vtt', 'ass', 'ssa', 'txt', 'sub'].includes(ext)) {
+      setSubStatus('Choose an .srt, .vtt, .ass or .ssa subtitle file.')
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => {
+      const text = String(reader.result || '')
+      if (!parseSubtitle(text).length) {
+        setSubStatus('No subtitle cues were found in ' + f.name + '.')
+        return
+      }
+      saveExternalSubtitle(video.id, f.name, text)
+      setSavedSub({ name: f.name, text })
+      void loadOption({ key: 'saved', label: f.name + ' (saved)', language: '', source: 'online', text })
+      setCaptureMsg('Subtitle loaded: ' + f.name)
+      bump()
+    }
+    reader.readAsText(f)
   }
 
-  const chooseSubtitle = (url: string) => {
-    setActiveSub(url)
-    const opt = subtitleOptions.find(s => s.url === url)
-    updateVideo(video.id, { subtitleUrl: url || null, subtitleName: opt?.name })
-  }
+  const chooseSubtitle = (key: string) => { selectSubtitle(key) }
 
   const chooseAudio = (index: number) => {
     const v = vref.current as any
@@ -689,6 +1016,26 @@ export default function VideoPlayerPage() {
 
   const jumpTo = (time: number) => {
     seekTo(time)
+  }
+
+  const deleteVideoFile = async () => {
+    if (!video) return
+    if (!window.confirm(`Delete "${video.name}" from your phone?\n\nThis removes the video file from the device. Android will ask you to confirm.`)) return
+    const uri = mediaContentUri(video.url)
+    if (!uri) { setCaptureMsg('This video is not a file on the phone.'); bump(); return }
+    setCaptureMsg('Waiting for Android to confirm the deletion…')
+    bump()
+    const res = await nativeDeleteMedia(uri)
+    if (res.ok) {
+      removeVideo(video.id)
+      navigate('/videos')
+      window.setTimeout(() => {
+        void import('../utils/nativeMedia').then(m => m.importNativeMedia('video', { userInitiated: true })).catch(() => {})
+      }, 300)
+    } else {
+      setCaptureMsg(res.message || 'The file was not deleted.')
+      bump()
+    }
   }
 
   const close = () => {
@@ -866,8 +1213,10 @@ export default function VideoPlayerPage() {
     if (g.mode === 'seek') {
       // Continuous seeking: the delta follows the finger second by second.
       const dur = durationRef.current || (vref.current && isFinite(vref.current.duration) ? vref.current.duration : 0)
-      const span = Math.min(600, Math.max(60, dur * 0.25))
-      const target = Math.max(0, Math.min(dur || 1e9, g.startTime + (dx / width) * span))
+      // Fine seeking: a full-width drag moves about 10% of the video (60 to 240 seconds).
+      // The change is proportional to the finger movement and the screen width.
+      const fullSpan = Math.min(240, Math.max(60, (dur || 120) * 0.1))
+      const target = Math.max(0, Math.min(dur || 1e9, g.startTime + dx * (fullSpan / width)))
       const delta = Math.round(target - g.startTime)
       const next = { delta, target, from: g.startTime }
       swipeSeekRef.current = next
@@ -952,20 +1301,107 @@ export default function VideoPlayerPage() {
             ))}
           </div>
         )}
-        {panel === 'cc' && (
-          <div className="vp-panel-row">
-            <span className="vp-panel-title">Subtitles</span>
-            <button type="button" className={'vp-chip' + (!activeSub ? ' active' : '')} onClick={() => { chooseSubtitle(''); bump() }}>Off</button>
-            {subtitleOptions.map(s => (
-              <button key={s.url} type="button" className={'vp-chip' + (activeSub === s.url ? ' active' : '')} onClick={() => { chooseSubtitle(s.url); bump() }}>{s.name}</button>
-            ))}
-            <label className="vp-chip" style={{ cursor: 'pointer' }}>
-              Load .srt / .vtt
-              <input type="file" accept=".srt,.vtt" style={{ position: 'absolute', opacity: 0, width: 0, height: 0, pointerEvents: 'none' }} onChange={(e) => { handleSubtitleFile(e); bump() }} />
-            </label>
-            {subtitleOptions.length === 0 && <span className="vp-panel-note">No subtitle file found next to this video. Use "Load .srt / .vtt".</span>}
-          </div>
-        )}
+        {panel === 'cc' && (() => {
+          const det = parseMediaName(video.name)
+          const detected = det.title + (det.season !== undefined ? ` S${String(det.season).padStart(2, '0')}E${String(det.episode || 0).padStart(2, '0')}` : '') + (det.year ? ' (' + det.year + ')' : '')
+          const activeOpt = subOptions.find(o => o.key === activeSub)
+          return (
+            <div className="vp-cc">
+              <div className="vp-panel-row">
+                <span className="vp-panel-title"><SubIcon size={14} style={{ verticalAlign: 'middle' }} /> Subtitles</span>
+                <span className="vp-panel-note">{activeSub ? 'On · ' + (activeOpt?.label || 'selected track') : 'Off'}</span>
+                <button type="button" className={'vp-chip' + (activeSub ? ' active' : '')} onClick={() => {
+                  if (activeSub) return
+                  const first = subOptions[0]
+                  if (first) selectSubtitle(first.key)
+                  else setSubStatus('No subtitle tracks found in this video. Search online or load a subtitle file.')
+                  bump()
+                }}>On</button>
+                <button type="button" className={'vp-chip' + (!activeSub ? ' active' : '')} onClick={() => { chooseSubtitle(''); bump() }}>Off</button>
+                {subOptions.map(s => (
+                  <button key={s.key} type="button" className={'vp-chip' + (activeSub === s.key ? ' active' : '')} onClick={() => { chooseSubtitle(s.key); bump() }}>
+                    {s.source === 'embedded' ? '⧉ ' : s.source === 'online' ? '↓ ' : ''}{s.label}
+                  </button>
+                ))}
+              </div>
+
+              {(subStatus || subOptions.length === 0) && (
+                <div className="vp-panel-note" style={{ marginBottom: 6 }}>
+                  {subStatus || 'No embedded subtitle tracks were found in this video. You can search online or load a subtitle file.'}
+                </div>
+              )}
+
+              <div className="vp-panel-row">
+                <button type="button" className={'vp-chip' + (onlineOpen ? ' active' : '')} onClick={() => { setOnlineOpen(o => !o); setOnlineError(''); setOnlineNote(''); bump() }}>
+                  <Search size={13} style={{ verticalAlign: 'middle' }} /> Search online subtitles
+                </button>
+                <label className="vp-chip" style={{ cursor: 'pointer' }}>
+                  Load .srt .vtt .ass .ssa
+                  <input type="file" accept=".srt,.vtt,.ass,.ssa,.txt" style={{ position: 'absolute', opacity: 0, width: 0, height: 0, pointerEvents: 'none' }} onChange={(e) => { handleSubtitleFile(e); bump() }} />
+                </label>
+              </div>
+
+              {onlineOpen && (
+                <div className="vp-cc-online">
+                  <div className="vp-cc-online-head"><Globe size={13} /> Online subtitles · OpenSubtitles</div>
+                  <div className="vp-cc-inputs">
+                    <input className="vp-cc-input" type="password" placeholder="OpenSubtitles API key (required)" value={settings.openSubtitlesKey} onChange={e => setSettings({ openSubtitlesKey: e.target.value.trim() })} aria-label="OpenSubtitles API key" />
+                    <input className="vp-cc-input" placeholder="Account name (for download)" value={settings.openSubtitlesUser} onChange={e => setSettings({ openSubtitlesUser: e.target.value.trim() })} aria-label="OpenSubtitles account name" />
+                    <input className="vp-cc-input" type="password" placeholder="Password (for download)" value={settings.openSubtitlesPass} onChange={e => setSettings({ openSubtitlesPass: e.target.value })} aria-label="OpenSubtitles password" />
+                  </div>
+                  <div className="vp-panel-note" style={{ marginBottom: 6 }}>
+                    Search uses your free OpenSubtitles API key. Downloading also uses your OpenSubtitles account. The key and account are saved only in PLAYORA settings.
+                  </div>
+                  <div className="vp-panel-row">
+                    <input className="vp-cc-input" style={{ flex: 1, minWidth: 130 }} value={onlineQuery} onChange={e => setOnlineQuery(e.target.value)} placeholder={detected} aria-label="Subtitle search title" />
+                    <select className="vp-cc-input" style={{ width: 'auto' }} value={onlineLang} onChange={e => setOnlineLang(e.target.value)} aria-label="Subtitle language">
+                      <option value="">Any language</option>
+                      {SUBTITLE_LANGUAGES.map(l => <option key={l.code} value={l.code}>{l.name}</option>)}
+                    </select>
+                    <button type="button" className="vp-chip active" disabled={onlineLoading} onClick={() => { void runOnlineSearch(); bump() }}>
+                      <Search size={13} style={{ verticalAlign: 'middle' }} /> {onlineLoading ? 'Searching…' : 'Search'}
+                    </button>
+                  </div>
+                  <div className="vp-panel-note" style={{ marginBottom: 6 }}>Detected from file name: {detected}</div>
+                  {onlineError && <div className="vp-cc-error">{onlineError}</div>}
+                  {onlineNote && <div className="vp-cc-note">{onlineNote}</div>}
+                  {onlineResults.length > 0 && (
+                    <div className="vp-cc-results">
+                      {onlineResults.slice(0, 12).map(r => (
+                        <button key={r.fileId} type="button" className="vp-cc-result" disabled={downloadingId !== null} onClick={() => { void loadOnlineResult(r); bump() }}>
+                          <span className="vp-cc-result-lang">{r.languageName}</span>
+                          <span className="vp-cc-result-name">{r.release}{r.season !== undefined ? ` · S${String(r.season).padStart(2, '0')}E${String(r.episode || 0).padStart(2, '0')}` : ''}{r.year ? ' · ' + r.year : ''}</span>
+                          <span className="vp-cc-result-meta">{r.format} · {r.downloads} downloads {downloadingId === r.fileId ? '· loading…' : ''} <Download size={12} /></span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="vp-panel-row" style={{ marginTop: 6 }}>
+                <span className="vp-panel-title">Style</span>
+                <input className="range" type="range" min={12} max={34} step={1} value={sp.fontSize} onChange={e => setSettings({ subtitlePrefs: { ...sp, fontSize: +e.target.value } })} style={{ width: 110 }} aria-label="Subtitle text size" />
+                <span className="vp-panel-value">{sp.fontSize}px</span>
+                {['#ffffff', '#ffe066', '#7cf7ff', '#ffb3f0', '#b8ff9e'].map(c => (
+                  <button key={c} type="button" onClick={() => setSettings({ subtitlePrefs: { ...sp, color: c } })} aria-label={'Subtitle colour ' + c} title={'Subtitle colour ' + c}
+                    style={{ width: 20, height: 20, borderRadius: '50%', background: c, border: (sp.color || '#ffffff') === c ? '2px solid var(--accent)' : '1px solid rgba(255,255,255,.35)' }} />
+                ))}
+                {(['bottom', 'center', 'top'] as const).map(p => (
+                  <button key={p} type="button" className={'vp-chip' + (sp.position === p ? ' active' : '')} onClick={() => setSettings({ subtitlePrefs: { ...sp, position: p } })}>{p}</button>
+                ))}
+                <button type="button" className={'vp-chip' + (sp.background ? ' active' : '')} onClick={() => setSettings({ subtitlePrefs: { ...sp, background: !sp.background } })}>Background</button>
+              </div>
+              <div className="vp-panel-row">
+                <span className="vp-panel-title">Sync</span>
+                <button type="button" className="vp-chip" onClick={() => { const cur = useStore.getState().settings.subtitleOffset || 0; setSettings({ subtitleOffset: Math.round((cur - 0.5) * 10) / 10 }) }}>-0.5s</button>
+                <span className="vp-panel-value">{((settings.subtitleOffset || 0) >= 0 ? '+' : '') + (settings.subtitleOffset || 0).toFixed(1)}s</span>
+                <button type="button" className="vp-chip" onClick={() => { const cur = useStore.getState().settings.subtitleOffset || 0; setSettings({ subtitleOffset: Math.round((cur + 0.5) * 10) / 10 }) }}>+0.5s</button>
+                <button type="button" className="vp-chip" onClick={() => setSettings({ subtitleOffset: 0 })}>Reset</button>
+              </div>
+            </div>
+          )
+        })()}
         {panel === 'audio' && (
           <div className="vp-panel-row">
             <span className="vp-panel-title">Audio track</span>
@@ -1037,7 +1473,7 @@ export default function VideoPlayerPage() {
         />
 
         {subtitleText && (
-          <div style={{ position: 'absolute', ...(sp.position === 'top' ? { top: 150 } : sp.position === 'center' ? { top: '44%' } : { bottom: 130 }), left: 0, right: 0, textAlign: 'center', color: 'white', fontSize: sp.fontSize, textShadow: '0 2px 4px #000', padding: sp.background ? '4px 10px' : '0 12px', background: sp.background ? 'rgba(0,0,0,.6)' : undefined, margin: sp.background ? '0 18px' : undefined, borderRadius: 6, pointerEvents: 'none', zIndex: 2 }}>
+          <div style={{ position: 'absolute', ...(sp.position === 'top' ? { top: 150 } : sp.position === 'center' ? { top: '44%' } : { bottom: 130 }),             left: 0, right: 0, textAlign: 'center', color: sp.color || '#ffffff', fontSize: sp.fontSize, fontWeight: 600, lineHeight: 1.35, whiteSpace: 'pre-line', textShadow: '0 2px 4px #000, 0 0 2px #000', padding: sp.background ? '4px 10px' : '0 12px', background: sp.background ? 'rgba(0,0,0,.68)' : undefined, margin: sp.background ? '0 18px' : undefined, borderRadius: 6, pointerEvents: 'none', zIndex: 2 }}>
             {subtitleText}
           </div>
         )}
@@ -1072,7 +1508,7 @@ export default function VideoPlayerPage() {
         )}
 
         {/* Side controls: video lock on the left, screenshot on the right */}
-        {!locked && showControls && (
+        {!pipActive && !locked && showControls && (
           <>
             <button type="button" className="vp-side-btn vp-side-left" data-player-ui aria-label="Video Lock" title="Video Lock" onClick={(e) => { e.stopPropagation(); setLocked(true); bump() }}>
               <Lock size={18} />
@@ -1112,14 +1548,14 @@ export default function VideoPlayerPage() {
         )}
 
         {/* Locked: only the unlock button */}
-        {locked && showControls && (
+        {!pipActive && locked && showControls && (
           <button type="button" className="vp-unlock" data-player-ui aria-label="Unlock controls" onClick={(e) => { e.stopPropagation(); setLocked(false); setShowControls(true); scheduleHide() }}>
             <Lock size={20} />
             <span>Unlock</span>
           </button>
         )}
 
-        {!locked && showControls && (
+        {!pipActive && !locked && showControls && (
           <>
             {/* TOP: title + all video features as compact circular icons with labels */}
             <div className="vp-top" data-player-ui onPointerDown={bump} onTouchStart={bump} onClick={bump}>
@@ -1284,52 +1720,21 @@ export default function VideoPlayerPage() {
             <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => { void captureFrame() }}><Camera size={13} /> Capture frame (PNG)</button>
             <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => setSettings({ videoColour: { brightness: 1, contrast: 1, saturation: 1, hue: 0 } })}>Reset colour</button>
             <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={floatPlayer}>Float over other pages</button>
+            <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12, color: 'var(--danger)' }} onClick={() => { void deleteVideoFile() }}><Trash2 size={13} /> Delete video from phone</button>
             <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => { toggleFullscreen(); bump() }}>{fullscreen ? <Minimize size={13} /> : <Maximize size={13} />} {fullscreen ? 'Exit fullscreen' : 'Fullscreen'}</button>
             <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => { void togglePip(); bump() }}><PictureInPicture2 size={13} /> Picture in picture</button>
             <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => { void startCast(); bump() }}><Cast size={13} /> Cast</button>
           </div>
           {captureMsg && <div style={{ fontSize: 12, color: 'var(--accent)', marginBottom: 8 }}>{captureMsg}</div>}
 
-          <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>Subtitle preferences</div>
-          <div className="row" style={{ marginBottom: 6, flexWrap: 'wrap' }}>
-            <label style={{ fontSize: 13 }}>Text size</label>
-            <input className="range" type="range" min={12} max={34} step={1} value={sp.fontSize} onChange={e => setSettings({ subtitlePrefs: { ...sp, fontSize: +e.target.value } })} style={{ width: 140 }} aria-label="Subtitle text size" />
-            <span style={{ fontSize: 11 }}>{sp.fontSize}px</span>
-          </div>
-          <div className="row" style={{ gap: 6, marginBottom: 6, flexWrap: 'wrap' }}>
-            {(['bottom', 'center', 'top'] as const).map(p => (
-              <button key={p} className={'chip' + (sp.position === p ? ' active' : '')} onClick={() => setSettings({ subtitlePrefs: { ...sp, position: p } })}>Subtitles: {p}</button>
-            ))}
-            <button className={'chip' + (sp.background ? ' active' : '')} onClick={() => setSettings({ subtitlePrefs: { ...sp, background: !sp.background } })}>Text background</button>
-          </div>
-          <div className="row" style={{ marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
-            <label style={{ fontSize: 13 }}>Audio sync profile</label>
-            <select className="select" style={{ width: 150 }} value={settings.videoAudioOffsetMs} onChange={e => setSettings({ videoAudioOffsetMs: +e.target.value })} aria-label="Audio sync profile">
-              <option value={0}>Normal (0 ms)</option>
-              <option value={-250}>Audio behind -250 ms</option>
-              <option value={-100}>Audio behind -100 ms</option>
-              <option value={100}>Audio ahead +100 ms</option>
-              <option value={250}>Audio ahead +250 ms</option>
-              <option value={500}>Audio ahead +500 ms</option>
-            </select>
-            <span style={{ fontSize: 11, color: 'var(--fg-muted)' }}>Browsers use one clock for picture and sound. This profile shifts subtitle timing to match an audio delay set on your device or in the native player.</span>
-          </div>
-
-          <div className="row" style={{ marginBottom: 10, flexWrap: 'wrap' }}>
-            <label style={{ fontSize: 13 }} className="row"><SubIcon size={14} /> Subtitles</label>
-            <select className="select" style={{ maxWidth: 240 }} value={activeSub} onChange={e => chooseSubtitle(e.target.value)}>
-              <option value="">Off</option>
-              {subtitleOptions.map(s => <option key={s.url} value={s.url}>{s.name}</option>)}
-            </select>
-            <label className="btn btn-ghost" style={{ cursor: 'pointer' }}>
-              Load .srt / .vtt file
-              <input type="file" accept=".srt,.vtt" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={handleSubtitleFile} />
-            </label>
-          </div>
-          <div style={{ fontSize: 11, color: 'var(--fg-muted)', marginBottom: 10 }}>
-            {subtitleOptions.length === 0
-              ? 'No subtitle files found next to this video. Subtitles with the same name (for example Movie.srt or Movie.en.srt) load automatically when they are in the same folder.'
-              : `Found ${subtitleOptions.length} subtitle file(s) for this video.`}
+          <div style={{ paddingTop: 10, borderTop: '1px solid var(--border)', marginBottom: 10 }}>
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <strong style={{ fontSize: 13 }}><SubIcon size={14} style={{ verticalAlign: 'middle' }} /> Subtitles</strong>
+              <span style={{ fontSize: 12, color: 'var(--fg-muted)', flex: 1, minWidth: 160 }}>
+                {activeSub ? 'Subtitles are on.' : 'Subtitles are off.'} Embedded tracks ({embeddedTracks.length}), online search, size, colour, position, background and sync are in the CC button on the player.
+              </span>
+              <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => { setShowSettings(false); openPanel('cc') }}>Open subtitle controls</button>
+            </div>
           </div>
 
           <div className="row" style={{ marginBottom: 10, flexWrap: 'wrap' }}>

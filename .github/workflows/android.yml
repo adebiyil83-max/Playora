@@ -77,19 +77,28 @@ jobs:
               body: '### Error lines\n```\n' + errLines + '\n```\n### Tail\n```\n' + tail + '\n```'
             });
 
+      - name: Name the APK PLAYORA.apk
+        if: success()
+        run: |
+          APK=$(find android/app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)
+          echo "Built APK: $APK"
+          test -n "$APK"
+          if [ "$APK" != "android/app/build/outputs/apk/debug/PLAYORA.apk" ]; then cp "$APK" android/app/build/outputs/apk/debug/PLAYORA.apk; fi
+          ls -l android/app/build/outputs/apk/debug/PLAYORA.apk
+
       - name: Upload APK artifact
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: playora-debug-apk
-          path: android/app/build/outputs/apk/debug/*.apk
+          name: PLAYORA-apk
+          path: android/app/build/outputs/apk/debug/PLAYORA.apk
 
       - name: Publish APK to GitHub Release
         if: success()
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-debug
-          name: PLAYORA Android debug APK
-          files: android/app/build/outputs/apk/debug/*.apk
+          name: PLAYORA Android APK
+          files: android/app/build/outputs/apk/debug/PLAYORA.apk
           make_latest: false
           prerelease: true

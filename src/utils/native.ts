@@ -95,6 +95,27 @@ export interface PlayoraNativeBridge {
   stopMediaSession?: () => void
   /** Android: save a PNG data URL to the gallery. Returns a message or null. */
   saveScreenshot?: (dataUrl: string, name: string) => Promise<string | null> | string | null
+  /** Android: cached local URL for embedded artwork of a content URI, or null. */
+  getArtworkUrl?: (uri: string) => string | null
+  /** Android: async HTTP request; the answer comes to window.__playoraHttpResult(id, status, body). */
+  startHttpRequest?: (requestId: string, method: string, url: string, headersJson: string, body: string) => void
+  /** Android: list embedded subtitle tracks; answer to window.__playoraSubTitlesResult(id, json). */
+  startSubtitleTracks?: (uri: string, requestId: string) => void
+  /** Android: extract cues of one embedded subtitle track; answer to window.__playoraSubCuesResult(id, json). */
+  startSubtitleCues?: (uri: string, trackIndex: number, requestId: string) => void
+  /** Android: media session with full metadata (JSON). */
+  startMediaSessionInfo?: (json: string) => void
+  updateMediaSessionInfo?: (json: string) => void
+  /** Android: Picture-in-Picture. */
+  isPipSupported?: () => boolean
+  enterPip?: (width: number, height: number) => void
+  setPipAuto?: (active: boolean, width: number, height: number) => void
+  /** Android: home-screen widgets update (JSON). */
+  startHomeWidgetUpdate?: (json: string) => void
+  /** Android: list subtitle files next to a device video. Answer: window.__playoraSidecarsResult(id, json). */
+  startSidecarSubtitles?: (videoUri: string, requestId: string) => void
+  /** Android: delete a media file with MediaStore. Answer: window.__playoraDeleteResult(id, ok, message). */
+  deleteMedia?: (uri: string, requestId: string) => void
 }
 
 export function getNative(): PlayoraNativeBridge | null {
@@ -348,3 +369,85 @@ export const nativeUpdateMediaSession = (title: string, playing: boolean, hasPre
   call<void>('updateMediaSession', title, playing, hasPrev, hasNext)
 export const nativeStopMediaSession = () => call<void>('stopMediaSession')
 export const nativeSaveScreenshot = (dataUrl: string, name: string) => call<string>('saveScreenshot', dataUrl, name)
+
+/** Cached artwork URL served by the Android app for an embedded picture (or null in the browser). */
+export function nativeArtworkUrl(uri: string): string | null {
+  const n = getNative()
+  if (!n || typeof n.getArtworkUrl !== 'function' || !uri) return null
+  try {
+    const u = n.getArtworkUrl(uri)
+    return typeof u === 'string' && u ? u : null
+  } catch { return null }
+}
+
+export interface NativeMediaSessionInfo {
+  title: string
+  artist?: string
+  album?: string
+  playing: boolean
+  hasPrev?: boolean
+  hasNext?: boolean
+  artwork?: string | null
+  positionMs?: number
+  durationMs?: number
+  kind?: 'music' | 'video'
+}
+
+export const nativeUpdateMediaSessionInfo = (info: NativeMediaSessionInfo, start = false) =>
+  call<void>(start ? 'startMediaSessionInfo' : 'updateMediaSessionInfo', JSON.stringify(info))
+
+export const nativeIsPipSupported = (): boolean => {
+  const n = getNative()
+  if (!n || typeof n.isPipSupported !== 'function') return false
+  try { return !!n.isPipSupported() } catch { return false }
+}
+export const nativeEnterPip = (width: number, height: number) => call<void>('enterPip', Math.round(width) || 16, Math.round(height) || 9)
+export const nativeSetPipAuto = (active: boolean, width: number, height: number) => call<void>('setPipAuto', active, Math.round(width) || 16, Math.round(height) || 9)
+
+/** Finds the real Android content:// URI of a device media item (from its loopback stream URL). */
+export function mediaContentUri(url: string): string | null {
+  if (!url) return null
+  if (url.startsWith('content://')) return url
+  try {
+    const u = new URL(url, 'http://localhost')
+    const q = u.searchParams.get('u')
+    if (q && q.startsWith('content://')) return q
+  } catch { /* ignore */ }
+  return null
+}
+
+let deleteSeq = 0
+const deleteWaiters = new Map<string, (ok: boolean, message: string) => void>()
+
+/** Deletes a media file through Android MediaStore. Shows Android's confirmation when needed. */
+export function nativeDeleteMedia(uri: string): Promise<{ ok: boolean; message: string }> {
+  const n = getNative()
+  if (!n || typeof n.deleteMedia !== 'function') {
+    return Promise.resolve({ ok: false, message: 'Deleting files from the phone works only in the PLAYORA Android app.' })
+  }
+  const w = window as any
+  if (typeof w.__playoraDeleteResult !== 'function') {
+    w.__playoraDeleteResult = (id: string, ok: boolean, message: string) => {
+      const fn = deleteWaiters.get(id)
+      if (fn) { deleteWaiters.delete(id); fn(!!ok, typeof message === 'string' ? message : '') }
+    }
+  }
+  return new Promise((resolve) => {
+    const id = 'del-' + (++deleteSeq) + '-' + Date.now()
+    let settled = false
+    const finish = (ok: boolean, message: string) => {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timer)
+      deleteWaiters.delete(id)
+      resolve({ ok, message })
+    }
+    const timer = window.setTimeout(() => finish(false, 'Android did not answer the delete request.'), 300000)
+    deleteWaiters.set(id, finish)
+    try {
+      n.deleteMedia!(uri, id)
+    } catch {
+      finish(false, 'The delete request could not be sent.')
+    }
+  })
+}

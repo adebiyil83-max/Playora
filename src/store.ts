@@ -8,7 +8,8 @@ import type {
 
 export const DASHBOARD_WIDGETS = ['quick', 'recent', 'continue', 'added', 'favourites', 'playlists', 'queues'] as const
 
-export const DEFAULT_BOTTOM_NAV = ['/', '/music', '/videos', '/playlists', '/settings']
+export const DEFAULT_BOTTOM_NAV = ['/', '/music', '/videos', '/playlists', '/more']
+const OLD_BOTTOM_NAV = ['/', '/music', '/videos', '/playlists', '/settings']
 export const DEFAULT_PLAYER_CONTROLS = ['prev', 'play', 'next', 'queue']
 
 const defaultSettings: AppSettings = {
@@ -58,8 +59,12 @@ const defaultSettings: AppSettings = {
   playerControls: [...DEFAULT_PLAYER_CONTROLS],
   gestures: { swipeSeek: true, doubleTapPlay: true, longPressFav: true },
   videoColour: { brightness: 1, contrast: 1, saturation: 1, hue: 0 },
-  subtitlePrefs: { fontSize: 18, position: 'bottom', background: false },
+  subtitlePrefs: { fontSize: 18, color: '#ffffff', position: 'bottom', background: false },
   videoAudioOffsetMs: 0,
+  openSubtitlesKey: '',
+  openSubtitlesUser: '',
+  openSubtitlesPass: '',
+  autoPip: true,
 }
 
 /** The ten listening environments. Each stores its own saved settings snapshot. */
@@ -658,6 +663,10 @@ export const useStore = create<AppState>()(
         settings.subtitlePrefs = { ...current.settings.subtitlePrefs, ...((p.settings || {}).subtitlePrefs || {}) }
         if (!Array.isArray(settings.dashboardWidgets) || !settings.dashboardWidgets.length) settings.dashboardWidgets = [...DASHBOARD_WIDGETS]
         if (!Array.isArray(settings.bottomNav) || settings.bottomNav.length < 2) settings.bottomNav = [...DEFAULT_BOTTOM_NAV]
+        // The old default ended with the Settings button. Move it to the More button in the last position.
+        if (settings.bottomNav.length === OLD_BOTTOM_NAV.length && settings.bottomNav.every((p, i) => p === OLD_BOTTOM_NAV[i])) {
+          settings.bottomNav = [...DEFAULT_BOTTOM_NAV]
+        }
         if (!Array.isArray(settings.playerControls) || !settings.playerControls.length) settings.playerControls = [...DEFAULT_PLAYER_CONTROLS]
         const player = { ...current.player, ...(p.player || {}) }
         // an interrupted session restores paused; the user chooses when to continue

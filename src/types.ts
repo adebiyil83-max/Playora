@@ -247,8 +247,12 @@ export interface AppSettings {
   playerControls: string[]
   gestures: { swipeSeek: boolean; doubleTapPlay: boolean; longPressFav: boolean }
   videoColour: { brightness: number; contrast: number; saturation: number; hue: number }
-  subtitlePrefs: { fontSize: number; position: 'bottom' | 'top' | 'center'; background: boolean }
+  subtitlePrefs: { fontSize: number; color: string; position: 'bottom' | 'top' | 'center'; background: boolean }
   videoAudioOffsetMs: number
+  openSubtitlesKey: string
+  openSubtitlesUser: string
+  openSubtitlesPass: string
+  autoPip: boolean
 }
 
 export interface PlayerState {

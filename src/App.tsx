@@ -53,6 +53,7 @@ import MediaAutoScanner from './components/MediaAutoScanner'
 import Scheduler from './components/Scheduler'
 import FloatingVideo from './components/FloatingVideo'
 import { ensureDefaultProfile } from './utils/userProfiles'
+import { Settings as SettingsIcon } from 'lucide-react'
 
 export default function App() {
   const settings = useStore(s => s.settings)
@@ -182,7 +183,7 @@ function TopBar() {
           onKeyDown={e => { if (e.key === 'Enter') go() }}
         />
       </div>
-      <button className="btn btn-ghost" onClick={() => navigate('/more')} style={{ padding: '6px 10px' }}>More</button>
+      <button className="btn btn-ghost" onClick={() => navigate('/settings')} style={{ padding: '6px 10px' }} aria-label="Settings" title="Settings"><SettingsIcon size={16} /> Settings</button>
     </div>
   )
 }

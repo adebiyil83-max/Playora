@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">PLAYORA</string>
+    <string name="widget_music_label">PLAYORA Music</string>
+    <string name="widget_video_label">PLAYORA Video</string>
 </resources>

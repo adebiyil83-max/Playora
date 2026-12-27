@@ -36,6 +36,14 @@ export default function MediaAutoScanner() {
     const w = window as any
     const onChange = () => { void scan(true) }
     w.__playoraMediaChanged = onChange
+    // Quiet background refresh when the app returns to the foreground (throttled, never shown).
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return
+      if (Date.now() - lastRun.current < 30000) return
+      if (!useStore.getState().settings.autoScan) return
+      void scan(true)
+    }
+    document.addEventListener('visibilitychange', onVisible)
 
     // First open after install: one automatic scan so the library is filled and saved.
     // Later opens use the saved library and do not scan again unless media changed.
@@ -48,6 +56,7 @@ export default function MediaAutoScanner() {
 
     return () => {
       window.clearTimeout(startTimer)
+      document.removeEventListener('visibilitychange', onVisible)
       if (w.__playoraMediaChanged === onChange) delete w.__playoraMediaChanged
     }
   }, [])

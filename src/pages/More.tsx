@@ -1,7 +1,7 @@
 import { useNavigate } from 'react-router-dom'
 import {
   Music2, Video as VideoIcon, Sliders, Subtitles as SubIcon, Compass, Sparkles, Gauge, Bell,
-  Accessibility as AccIcon, Shield, Cpu, Layers, Home as HomeIcon, Users, Mic, FolderOpen,
+  Accessibility as AccIcon, Shield, Cpu, Layers, Home as HomeIcon, Users, Mic,
   Search, Car, Wifi, Archive, Moon, Headphones, PictureInPicture2, CalendarClock, AudioWaveform,
   Share2, Palette, Brain, ListMusic,
 } from 'lucide-react'
@@ -15,7 +15,6 @@ const modules = [
   { path: '/schedules', label: 'Playback Scheduling', icon: <CalendarClock size={20} /> },
   { path: '/personalise', label: 'Personalise', icon: <Palette size={20} /> },
   { path: '/music-discovery', label: 'Music Discovery', icon: <Compass size={20} /> },
-  { path: '/files', label: 'File Manager', icon: <FolderOpen size={20} /> },
   { path: '/search', label: 'Advanced Search', icon: <Search size={20} /> },
   { path: '/driving', label: 'Driving Mode', icon: <Car size={20} /> },
   { path: '/network', label: 'Network & Devices', icon: <Wifi size={20} /> },
@@ -47,7 +46,11 @@ export default function More() {
   const navigate = useNavigate()
   return (
     <div className="fade-in">
-      <h2 className="section-title" style={{ marginBottom: 16 }}>More</h2>
+      <h2 className="section-title" style={{ marginBottom: 6 }}>More</h2>
+      <p style={{ fontSize: 12, color: 'var(--fg-muted)', marginBottom: 8 }}>Additional utilities and optional PLAYORA modules. App settings and preferences are in the Settings page.</p>
+      <div className="card" style={{ padding: 12, marginBottom: 12, fontSize: 12, color: 'var(--fg-muted)' }}>
+        Home screen widgets: touch and hold an empty place on your phone's home screen → Widgets → PLAYORA Music or PLAYORA Video. Each widget can be resized to compact or expanded size.
+      </div>
       <div className="grid">
         {modules.map(m => (
           <div key={m.path} className="card media-card" onClick={() => navigate(m.path)} style={{ cursor: 'pointer', textAlign: 'center', padding: 20 }}>

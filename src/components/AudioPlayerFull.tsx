@@ -2,6 +2,8 @@ import { useRef, useState } from 'react'
 import { useStore } from '../store'
 import { formatTime } from '../utils/format'
 import Visualizer from './Visualizer'
+import TrackArt from './TrackArt'
+import LyricsPanel from './LyricsPanel'
 import {
   X, Play, Pause, SkipForward, SkipBack, Shuffle, Repeat, Repeat1, Heart, Volume2, ListMusic,
   Save, Trash2, ArrowUp, ArrowDown, ArrowUpDown, Clock, XCircle, CircleSlash,
@@ -54,7 +56,6 @@ export default function AudioPlayerFull({ onClose }: { onClose: () => void }) {
   const recordSkip = useStore(s => s.recordSkip)
   const pressTimer = useRef<number | null>(null)
   const [tab, setTab] = useState<'player' | 'queue' | 'equalizer' | 'lyrics' | 'playlists'>('player')
-  const [lrc, setLrc] = useState<{ time: number; text: string }[]>([])
   const [newPlaylistName, setNewPlaylistName] = useState('')
   const [selectedPlaylist, setSelectedPlaylist] = useState('')
   const [queueName, setQueueName] = useState('')
@@ -102,7 +103,7 @@ export default function AudioPlayerFull({ onClose }: { onClose: () => void }) {
               onPointerUp={() => { if (pressTimer.current) { clearTimeout(pressTimer.current); pressTimer.current = null } }}
               onPointerLeave={() => { if (pressTimer.current) { clearTimeout(pressTimer.current); pressTimer.current = null } }}
               style={{ aspectRatio: '1', borderRadius: 'var(--radius)', overflow: 'hidden', background: 'linear-gradient(135deg,#2a1a4a,#1a2a4a)', display: 'grid', placeItems: 'center', marginBottom: 12, position: 'relative', touchAction: 'manipulation' }}>
-              {track.cover ? <img src={track.cover} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <div style={{ fontSize: 80, fontWeight: 900, color: 'white' }}>♪</div>}
+              <TrackArt track={track} lookup alt={track.name} />
             </div>
             <div style={{ marginBottom: 10 }}>
               <Visualizer style={settings.visualizerStyle} playing={isPlaying} height={72} />
@@ -179,28 +180,7 @@ export default function AudioPlayerFull({ onClose }: { onClose: () => void }) {
         )}
 
         {tab === 'lyrics' && (
-          <div>
-            <div className="row" style={{ gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
-              <label className="btn btn-ghost" style={{ cursor: 'pointer' }}>
-                Load .lrc
-                <input type="file" accept=".lrc,.txt" style={{ position: "absolute", opacity: 0, width: 0, height: 0, pointerEvents: "none" }} onChange={e => {
-                  const f = e.target.files?.[0]; if (!f) return
-                  const r = new FileReader(); r.onload = () => {
-                    const lines = String(r.result).split('\n'); const out: { time: number; text: string }[] = []
-                    const re = /\[(\d+):(\d+(?:\.\d+)?)\](.*)/
-                    for (const l of lines) { const m = l.match(re); if (!m) continue; out.push({ time: +m[1]*60 + +m[2], text: m[3].trim() }) }
-                    setLrc(out.sort((a,b) => a.time - b.time))
-                  }; r.readAsText(f); e.target.value = ''
-                }} />
-              </label>
-            </div>
-            <div style={{ maxHeight: 320, overflowY: 'auto', fontSize: 16, lineHeight: 1.6 }}>
-              {lrc.length === 0 ? <div className="empty"><h3>No lyrics loaded</h3><p>Load a .lrc file to see synced lyrics.</p></div> : lrc.map((l, i) => {
-                const active = l.time <= position && (i === lrc.length - 1 || lrc[i+1].time > position)
-                return <div key={i} style={{ padding: '4px 0', color: active ? 'var(--accent)' : 'var(--fg-muted)', fontWeight: active ? 700 : 400 }}>{l.text || '♪'}</div>
-              })}
-            </div>
-          </div>
+          <LyricsPanel maxHeight={320} />
         )}
 
         {tab === 'playlists' && (
@@ -259,7 +239,7 @@ export default function AudioPlayerFull({ onClose }: { onClose: () => void }) {
                     >
                       <span style={{ width: 20, fontSize: 11, color: 'var(--fg-muted)', textAlign: 'right' }}>{isCur && isPlaying ? '▶' : i + 1}</span>
                       <div className="thumb" style={{ width: 34, height: 34 }}>
-                        {t.cover ? <img src={t.cover} alt="" /> : <span style={{ fontSize: 14 }}>♪</span>}
+                        <TrackArt track={t} />
                       </div>
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ fontWeight: isCur ? 700 : 500, fontSize: 13, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{t.name}</div>
