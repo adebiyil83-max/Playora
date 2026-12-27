@@ -43,7 +43,7 @@ public class SubtitleExtractor {
         List<Track> out = new ArrayList<>();
         MediaExtractor ex = new MediaExtractor();
         try {
-            ex.setDataSource(ctx, Uri.parse(uriStr));
+            ex.setDataSource(ctx, Uri.parse(uriStr), null);
             int n = ex.getTrackCount();
             for (int i = 0; i < n; i++) {
                 MediaFormat f = ex.getTrackFormat(i);
@@ -126,7 +126,7 @@ public class SubtitleExtractor {
         JSONArray result = new JSONArray();
         MediaExtractor ex = new MediaExtractor();
         try {
-            ex.setDataSource(ctx, Uri.parse(uriStr));
+            ex.setDataSource(ctx, Uri.parse(uriStr), null);
             int n = ex.getTrackCount();
             if (trackIndex < 0 || trackIndex >= n) return result;
             MediaFormat fmt = ex.getTrackFormat(trackIndex);
