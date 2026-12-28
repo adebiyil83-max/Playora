@@ -82,7 +82,19 @@ jobs:
           APK="android/app/build/outputs/apk/release/${APK_NAME}"
           NEW="$("$BT/aapt" dump badging "$APK" | grep -m1 '^package:')"
           echo "New APK: $NEW" | tee -a "$GITHUB_STEP_SUMMARY"
-          "$BT/apksigner" verify --print-certs "$APK" > /tmp/new-signing.txt
+          # An APK with only the v2 signature is rejected by some phone installers (for
+          # example Samsung) with "App not installed as package appears to be invalid".
+          # Require v1 (JAR), v2 and v3 signatures, a valid zip and 4-byte alignment.
+          "$BT/apksigner" verify --verbose --print-certs "$APK" > /tmp/new-signing.txt
+          grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true' /tmp/new-signing.txt
+          grep -q 'Verified using v3 scheme (APK Signature Scheme v3): true' /tmp/new-signing.txt
+          "$BT/apksigner" verify --verbose --min-sdk-21 "$APK" > /tmp/new-v1.txt
+          grep -q 'Verified using v1 scheme (JAR signing): true' /tmp/new-v1.txt
+          unzip -t "$APK" > /dev/null
+          "$BT/zipalign" -c 4 "$APK"
+          SHA256="$(sha256sum "$APK" | awk '{print $1}')"
+          echo "APK_SHA256=$SHA256" >> "$GITHUB_ENV"
+          echo "- Signatures: v1 + v2 + v3 verified. zipalign OK. zip OK. sha256=$SHA256" | tee -a "$GITHUB_STEP_SUMMARY"
           NEW_CERT="$(grep -m1 'certificate SHA-256 digest' /tmp/new-signing.txt | awk '{print $NF}')"
           NEW_ID="$(echo "$NEW" | sed -nE "s/^package: name='([^']+)'.*/\1/p")"
           NEW_CODE="$(echo "$NEW" | sed -nE "s/^package: name='[^']*' versionCode='([0-9]+)'.*/\1/p")"
@@ -159,6 +171,8 @@ jobs:
           name: PLAYORA Android APK
           body: |
             Download the versioned APK (`PLAYORA-v<version>.apk`) and tap Install. It updates the installed PLAYORA app in place and keeps your data.
+
+            This APK is signed with v1 (JAR), v2 and v3 schemes and is zipaligned. SHA-256: `${{ env.APK_SHA256 }}`
           files: android/app/build/outputs/apk/release/${{ env.APK_NAME }}
           make_latest: true
           prerelease: false

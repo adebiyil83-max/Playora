@@ -27,6 +27,13 @@ android {
             keyAlias keystoreProperties.getProperty('keyAlias', 'playora')
             keyPassword keystoreProperties.getProperty('keyPassword', '')
             storeType keystoreProperties.getProperty('storeType', 'PKCS12')
+            // Sign with every scheme. With minSdk 24 the build tool signs with v2 only by
+            // default. Some phone installers (Samsung and others) then reject the APK as
+            // "package appears to be invalid". v1 (JAR) makes the file a normal signed APK
+            // for those installers, v3 is used by Android 9 and newer.
+            enableV1Signing true
+            enableV2Signing true
+            enableV3Signing true
         }
     }
 
