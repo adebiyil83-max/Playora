@@ -1,9 +1,8 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useStore, DASHBOARD_WIDGETS } from '../store'
 import { useNavigate } from 'react-router-dom'
 import { formatTime, formatDuration } from '../utils/format'
 import { Play, Music2, Video as VideoIcon, Search, Archive, Wifi, Moon, Sparkles, Settings2, ArrowUp, ArrowDown, EyeOff, RotateCcw, ListMusic, X, Plus, Heart, Folder, Image as ImageIcon } from 'lucide-react'
-import { videoCategoryOf } from '../utils/videoOrg'
 import { folderShortcuts } from '../utils/folders'
 import Cover from '../components/Cover'
 import VideoThumb from '../components/VideoThumb'
@@ -24,7 +23,10 @@ export default function Home() {
   const photos = useStore(s => s.photos)
   const playlists = useStore(s => s.playlists)
   const savedQueues = useStore(s => s.savedQueues)
-  const player = useStore(s => s.player)
+  // Narrow subscriptions: the Home page must not re-render on every song clock tick.
+  const currentTrackId = useStore(s => s.player.currentTrackId)
+  const isPlaying = useStore(s => s.player.isPlaying)
+  const pausedAt = useStore(s => (s.player.isPlaying ? 0 : Math.floor(s.player.position)))
   const settings = useStore(s => s.settings)
   const setSettings = useStore(s => s.setSettings)
   const playTrack = useStore(s => s.playTrack)
@@ -33,21 +35,19 @@ export default function Home() {
   const navigate = useNavigate()
   const [edit, setEdit] = useState(false)
 
-  const currentTrack = tracks.find(t => t.id === player.currentTrackId) || null
-  const recentTracks = [...tracks].sort((a, b) => (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0)).slice(0, 8)
+  const currentTrack = useMemo(() => tracks.find(t => t.id === currentTrackId) || null, [tracks, currentTrackId])
+  const recentTracks = useMemo(() => [...tracks].sort((a, b) => (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0)).slice(0, 8), [tracks])
   // Recently watched: every video you played, newest first. One entry per video.
-  const recentVideos = videos
+  const recentVideos = useMemo(() => videos
     .filter(v => !!v.lastWatchedAt)
     .sort((a, b) => (b.lastWatchedAt || 0) - (a.lastWatchedAt || 0))
-    .slice(0, 8)
-  const favTracks = tracks.filter(t => t.favorite).slice(0, 8)
-  const favVideoCount = videos.filter(v => v.favorite).length
-  const favPhotoCount = photos.filter(p => p.favorite).length
-  const favoriteCount = tracks.filter(t => t.favorite).length + favVideoCount + favPhotoCount
-  const folders = folderShortcuts(tracks, videos, photos)
-  const videoCounts = { movie: 0, series: 0, short: 0 }
-  for (const v of videos) videoCounts[videoCategoryOf(v)]++
-  const recentAdded = [...tracks].sort((a, b) => b.addedAt - a.addedAt).slice(0, 8)
+    .slice(0, 8), [videos])
+  const favTracks = useMemo(() => tracks.filter(t => t.favorite).slice(0, 8), [tracks])
+  const favoriteCount = useMemo(() =>
+    tracks.filter(t => t.favorite).length + videos.filter(v => v.favorite).length + photos.filter(p => p.favorite).length,
+    [tracks, videos, photos])
+  const folders = useMemo(() => folderShortcuts(tracks, videos, photos), [tracks, videos, photos])
+  const recentAdded = useMemo(() => [...tracks].sort((a, b) => b.addedAt - a.addedAt).slice(0, 8), [tracks])
 
   const order = settings.dashboardWidgets.filter(id => WIDGET_LABELS[id])
   const hidden = (Object.keys(WIDGET_LABELS) as string[]).filter(id => !order.includes(id))
@@ -181,14 +181,14 @@ export default function Home() {
         <button className="btn btn-ghost" onClick={() => setEdit(e => !e)}><Settings2 size={15} /> {edit ? 'Done' : 'Customise dashboard'}</button>
       </div>
 
-      {currentTrack && !player.isPlaying && (
+      {currentTrack && !isPlaying && (
         <div className="card" style={{ marginBottom: 16, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', borderColor: 'var(--accent)' }}>
           <div className="thumb" style={{ width: 42, height: 42, borderRadius: 8, overflow: 'hidden', display: 'grid', placeItems: 'center', background: 'var(--bg-hover)' }}>
             <Cover src={currentTrack.cover} alt="" />
           </div>
           <div style={{ flex: 1, minWidth: 140 }}>
             <div style={{ fontWeight: 600, fontSize: 14 }}>Continue where you stopped</div>
-            <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>{currentTrack.name} — {currentTrack.artist}{player.position > 3 ? ' · resumes at ' + Math.floor(player.position) + 's' : ''}</div>
+            <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>{currentTrack.name} — {currentTrack.artist}{pausedAt > 3 ? ' · resumes at ' + pausedAt + 's' : ''}</div>
           </div>
           <button className="btn btn-primary" onClick={() => setIsPlaying(true)}><Play size={15} /> Resume</button>
         </div>

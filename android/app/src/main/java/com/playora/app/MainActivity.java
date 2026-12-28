@@ -6,6 +6,7 @@ import android.app.PictureInPictureParams;
 import android.app.RecoverableSecurityException;
 import android.app.RemoteAction;
 import android.content.BroadcastReceiver;
+import android.content.ComponentCallbacks2;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
@@ -243,8 +244,22 @@ public class MainActivity extends AppCompatActivity {
 
     // Background pool: MediaStore scans and thumbnails must never run on the UI or JS thread.
     private final AtomicInteger bgIds = new AtomicInteger(0);
-    private final ExecutorService bgPool = Executors.newFixedThreadPool(2, r -> {
+    private final ExecutorService bgPool = Executors.newFixedThreadPool(3, r -> {
         Thread t = new Thread(r, "playora-bg-" + bgIds.incrementAndGet());
+        t.setDaemon(true);
+        return t;
+    });
+    // Network requests from the web UI (artwork lookup, subtitles, AI). Each request gets its
+    // own daemon thread, so a slow server never holds up scans or thumbnails.
+    private final ExecutorService httpPool = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "playora-http");
+        t.setDaemon(true);
+        return t;
+    });
+    // Widget updates run in order on one worker: decoding artwork and drawing widgets used to
+    // block the WebView JavaScript thread every two seconds during playback.
+    private final ExecutorService widgetPool = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "playora-widget");
         t.setDaemon(true);
         return t;
     });
@@ -2139,6 +2154,35 @@ public class MainActivity extends AppCompatActivity {
             return out.toString();
         }
 
+        /** Async HTTP request: runs on a worker thread, answer goes to window.__playoraHttpResult. */
+        @JavascriptInterface
+        public void startHttpRequest(final String method, final String url, final String headersJson, final String body, final String requestId) {
+            final String rid = requestId == null ? "" : requestId;
+            try {
+                httpPool.execute(() -> {
+                    String json;
+                    try {
+                        json = PlayoraBridge.this.httpRequest(method, url, headersJson, body);
+                    } catch (Throwable t) {
+                        try {
+                            JSONObject o = new JSONObject();
+                            o.put("status", 0);
+                            o.put("body", "");
+                            o.put("error", t.getClass().getSimpleName() + ": " + t.getMessage());
+                            json = o.toString();
+                        } catch (Throwable t2) {
+                            json = "{\"status\":0,\"body\":\"\",\"error\":\"request_failed\"}";
+                        }
+                    }
+                    evalJs("window.__playoraHttpResult && window.__playoraHttpResult("
+                            + JSONObject.quote(rid) + ", " + JSONObject.quote(json) + ")");
+                });
+            } catch (Throwable t) {
+                evalJs("window.__playoraHttpResult && window.__playoraHttpResult(" + JSONObject.quote(rid)
+                        + ", \"{\\\"status\\\":0,\\\"body\\\":\\\"\\\",\\\"error\\\":\\\"busy\\\"}\")");
+            }
+        }
+
         /** Extract embedded subtitle tracks on a background thread. Answer goes to window.__playoraSubsResult. */
         @JavascriptInterface
         public void startExtractSubtitles(final String videoUrl, final String requestId) {
@@ -2223,12 +2267,17 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
-        /** Home-screen widgets: music and video state from the WebView. */
+        /** Home-screen widgets: music and video state from the WebView. Runs off the JS thread. */
         @JavascriptInterface
         public void updateWidget(String payloadJson) {
             try {
                 if (payloadJson == null || payloadJson.isEmpty()) return;
-                PlayoraWidgets.update(MainActivity.this, payloadJson);
+                final String json = payloadJson;
+                final Context appCtx = getApplicationContext();
+                widgetPool.execute(() -> {
+                    try { PlayoraWidgets.update(appCtx, json); }
+                    catch (Throwable t) { Log.w(TAG, "widget update failed", t); }
+                });
             } catch (Throwable t) {
                 Log.w(TAG, "updateWidget failed", t);
             }
@@ -3450,6 +3499,25 @@ public class MainActivity extends AppCompatActivity {
         return null;
     }
 
+    private final AtomicInteger thumbPuts = new AtomicInteger(0);
+
+    /** Keeps the thumbnail disk cache bounded: old files are removed after a full cache. */
+    private void pruneThumbDiskIfNeeded() {
+        try {
+            if (thumbPuts.incrementAndGet() % 100 != 0) return;
+            File[] files = thumbDiskDir().listFiles();
+            if (files == null || files.length <= 900) return;
+            long cutoff = System.currentTimeMillis() - 30L * 24 * 3600 * 1000;
+            int removed = 0;
+            for (File f : files) {
+                if (f == null || !f.isFile()) continue;
+                if (f.lastModified() < cutoff || files.length - removed > 900) {
+                    if (f.delete()) removed++;
+                }
+            }
+        } catch (Throwable t) { /* cache trim is best effort */ }
+    }
+
     private void putThumbCache(String uriStr, String data) {
         if (uriStr == null || data == null || !data.startsWith("data:image")) return;
         thumbMem.put(uriStr, data);
@@ -3459,6 +3527,7 @@ public class MainActivity extends AppCompatActivity {
             FileOutputStream fos = new FileOutputStream(tmp);
             try { fos.write(data.getBytes(StandardCharsets.UTF_8)); fos.flush(); } finally { try { fos.close(); } catch (Throwable t) { } }
             if (!tmp.renameTo(f)) { try { f.delete(); tmp.renameTo(f); } catch (Throwable t) { } }
+            pruneThumbDiskIfNeeded();
         } catch (Throwable t) { /* disk cache is best effort */ }
     }
 
@@ -3818,6 +3887,21 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /** Under memory pressure, release the in-memory thumbnail copies first (disk cache stays). */
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            try { thumbMem.evictAll(); } catch (Throwable t) { }
+        }
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        try { thumbMem.evictAll(); } catch (Throwable t) { }
+    }
+
     @Override
     public void onBackPressed() {
         if (webView.canGoBack()) {
@@ -3837,7 +3921,10 @@ public class MainActivity extends AppCompatActivity {
         if (current != null && current.get() == this) current = null;
         try { if (mediaSocket != null) mediaSocket.close(); } catch (Exception e) { }
         try { bgPool.shutdownNow(); } catch (Exception e) { }
+        try { httpPool.shutdownNow(); } catch (Exception e) { }
+        try { widgetPool.shutdownNow(); } catch (Exception e) { }
         try { convertPool.shutdownNow(); } catch (Exception e) { }
+        try { thumbMem.evictAll(); } catch (Throwable t) { }
         if (webView != null) {
             webView.destroy();
             webView = null;

@@ -31,6 +31,14 @@ public class PlayoraWidgets {
     private static final String TAG = "PLAYORA";
     private static final String PREFS = "playora_widgets";
 
+    // The last state sent by the player. Identical updates are skipped, so a paused player
+    // no longer redraws the widget and decodes artwork every two seconds.
+    private static String lastMusicState = "";
+    private static String lastVideoState = "";
+    // Small scaled artwork bitmaps, keyed by kind, size and file date. This avoids decoding
+    // the PNG file from disk for every progress update.
+    private static final java.util.HashMap<String, Bitmap> artCache = new java.util.HashMap<>();
+
     private PlayoraWidgets() { }
 
     private static SharedPreferences prefs(Context ctx) {
@@ -46,24 +54,39 @@ public class PlayoraWidgets {
             String p = video ? "video_" : "music_";
             SharedPreferences sp = prefs(ctx);
             SharedPreferences.Editor e = sp.edit();
-            e.putString(p + "title", o.optString("title", video ? "PLAYORA Video" : "PLAYORA Music"));
-            e.putString(p + "artist", o.optString("artist", "PLAYORA"));
-            e.putString(p + "album", o.optString("album", ""));
-            e.putBoolean(p + "playing", o.optBoolean("playing", false));
-            e.putLong(p + "pos", Math.max(0, o.optLong("positionMs", 0)));
-            e.putLong(p + "dur", Math.max(0, o.optLong("durationMs", 0)));
-            e.putBoolean(p + "prev", o.optBoolean("hasPrev", false));
-            e.putBoolean(p + "next", o.optBoolean("hasNext", false));
-            e.putLong(p + "updated", System.currentTimeMillis());
+            String title = o.optString("title", video ? "PLAYORA Video" : "PLAYORA Music");
+            String artist = o.optString("artist", "PLAYORA");
+            String album = o.optString("album", "");
+            boolean playing = o.optBoolean("playing", false);
+            long pos = Math.max(0, o.optLong("positionMs", 0));
+            long dur = Math.max(0, o.optLong("durationMs", 0));
+            boolean prev = o.optBoolean("hasPrev", false);
+            boolean next = o.optBoolean("hasNext", false);
             String artSpec = video ? o.optString("artwork", o.optString("thumbnail", "")) : o.optString("artwork", o.optString("cover", ""));
             String lastArt = sp.getString(p + "artspec", "");
             boolean artChanged = !artSpec.equals(lastArt) || !artFile(ctx, p).exists();
+            File af = artFile(ctx, p);
+            String stateKey = title + '\u0001' + artist + '\u0001' + album + '\u0001' + playing + '\u0001'
+                    + pos + '\u0001' + dur + '\u0001' + prev + '\u0001' + next + '\u0001' + artSpec + '\u0001'
+                    + (artChanged ? "new" : (af.exists() ? af.lastModified() : 0));
+            // Nothing visible changed: do not write prefs or redraw the widget.
+            if (!artChanged && (video ? stateKey.equals(lastVideoState) : stateKey.equals(lastMusicState))) return;
+            e.putString(p + "title", title);
+            e.putString(p + "artist", artist);
+            e.putString(p + "album", album);
+            e.putBoolean(p + "playing", playing);
+            e.putLong(p + "pos", pos);
+            e.putLong(p + "dur", dur);
+            e.putBoolean(p + "prev", prev);
+            e.putBoolean(p + "next", next);
+            e.putLong(p + "updated", System.currentTimeMillis());
             if (artChanged) e.putString(p + "artspec", artSpec);
             e.apply();
             if (artChanged) {
                 Bitmap bmp = loadArtwork(ctx, artSpec, video);
                 saveArt(ctx, p, bmp);
             }
+            if (video) lastVideoState = stateKey; else lastMusicState = stateKey;
             buildWidgets(ctx, kind);
         } catch (Throwable t) {
             Log.w(TAG, "widget update failed: " + t.getMessage());
@@ -173,6 +196,9 @@ public class PlayoraWidgets {
         try {
             File f = artFile(ctx, prefix);
             if (!f.exists()) return null;
+            String key = prefix + '|' + w + 'x' + h + '|' + f.lastModified() + '|' + f.length();
+            Bitmap cached = artCache.get(key);
+            if (cached != null && !cached.isRecycled()) return cached;
             BitmapFactory.Options o = new BitmapFactory.Options();
             o.inJustDecodeBounds = true;
             BitmapFactory.decodeFile(f.getAbsolutePath(), o);
@@ -185,6 +211,15 @@ public class PlayoraWidgets {
             // Crop-scale to a small bitmap so the widget binder stays small.
             Bitmap out = Bitmap.createScaledBitmap(b, w, h, true);
             if (out != b) b.recycle();
+            // Keep only the newest bitmap for this kind and size.
+            String base = prefix + '|' + w + 'x' + h + '|';
+            java.util.Iterator<java.util.Map.Entry<String, Bitmap>> it = artCache.entrySet().iterator();
+            while (it.hasNext()) {
+                java.util.Map.Entry<String, Bitmap> e = it.next();
+                if (e.getKey().startsWith(base)) { it.remove(); }
+            }
+            if (artCache.size() > 8) artCache.clear();
+            artCache.put(key, out);
             return out;
         } catch (Throwable t) {
             return null;

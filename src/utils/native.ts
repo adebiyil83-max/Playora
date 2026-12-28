@@ -113,6 +113,8 @@ export interface PlayoraNativeBridge {
   saveScreenshot?: (dataUrl: string, name: string) => Promise<string | null> | string | null
   /** Android: HTTP request on a background thread. Returns JSON { status, body }. */
   httpRequest?: (method: string, url: string, headersJson: string, body: string) => string
+  /** Android: HTTP request on a background thread. The answer arrives at window.__playoraHttpResult(id, json). */
+  startHttpRequest?: (method: string, url: string, headersJson: string, body: string, requestId: string) => void
   /** Android: extract embedded subtitle tracks (MKV/MP4/WebM) as cues. Answer goes to window.__playoraSubsResult. */
   startExtractSubtitles?: (videoUrl: string, requestId: string) => void
   /** Android: OpenSubtitles movie hash and file size. Answer goes to window.__playoraHashResult. */
@@ -371,8 +373,47 @@ export interface HttpResult {
 }
 
 /** HTTP request that works in the Android WebView (no CORS) and falls back to fetch on the web. */
+const httpWaiters = new Map<string, (raw: string) => void>()
+let httpSeq = 0
+
 export async function httpRequest(method: string, url: string, headers: Record<string, string> = {}, body?: string): Promise<HttpResult> {
   const n = getNative()
+  // New Android bridge: the request runs on a native worker thread and the answer comes back
+  // later. The WebView thread is never blocked, so taps, scrolling and video stay responsive.
+  if (n && typeof n.startHttpRequest === 'function') {
+    return new Promise<HttpResult>((resolve) => {
+      const w = window as any
+      if (typeof w.__playoraHttpResult !== 'function') {
+        w.__playoraHttpResult = (id: string, raw: string) => {
+          const fn = httpWaiters.get(id)
+          if (fn) { httpWaiters.delete(id); fn(typeof raw === 'string' ? raw : '') }
+        }
+      }
+      const id = 'h-' + (++httpSeq) + '-' + Date.now()
+      let done = false
+      const finish = (raw: string) => {
+        if (done) return
+        done = true
+        window.clearTimeout(timer)
+        httpWaiters.delete(id)
+        let out: HttpResult = { status: 0, body: '', error: 'No response from the native network bridge.' }
+        try {
+          const v = JSON.parse(raw)
+          if (v && typeof v === 'object') {
+            out = {
+              status: Number(v.status) || 0,
+              body: typeof v.body === 'string' ? v.body : '',
+              error: typeof v.error === 'string' ? v.error : undefined,
+            }
+          }
+        } catch { /* keep the error */ }
+        resolve(out)
+      }
+      const timer = window.setTimeout(() => finish(''), 65000)
+      httpWaiters.set(id, finish)
+      try { n.startHttpRequest!(method, url, JSON.stringify(headers), body || '', id) } catch { finish('') }
+    })
+  }
   if (n && typeof n.httpRequest === 'function') {
     try {
       const raw = await n.httpRequest(method, url, JSON.stringify(headers), body || '')

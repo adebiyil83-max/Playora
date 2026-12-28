@@ -74,15 +74,16 @@ export default function FloatingVideo() {
     }
   }, [id])
 
-  // save the position now and then
+  // Save the position now and then, only while this video is really playing.
+  // Saving a paused video every few seconds copied the library and reloaded the lists for nothing.
   useEffect(() => {
-    if (!id) return
+    if (!id || !playing) return
     const t = window.setInterval(() => {
       const v = vref.current
-      if (v && v.currentTime > 0) useStore.getState().updateVideo(id, { position: v.currentTime, lastWatchedAt: Date.now() })
-    }, 3000)
+      if (v && !v.paused && v.currentTime > 0) useStore.getState().updateVideo(id, { position: v.currentTime, lastWatchedAt: Date.now() })
+    }, 5000)
     return () => window.clearInterval(t)
-  }, [id])
+  }, [id, playing])
 
   if (!id || !video) return null
 

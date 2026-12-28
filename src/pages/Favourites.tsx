@@ -16,12 +16,16 @@ export default function Favourites() {
   const toggleFavoriteTrack = useStore(s => s.toggleFavoriteTrack)
   const toggleFavoriteVideo = useStore(s => s.toggleFavoriteVideo)
   const [tab, setTab] = useState<Tab>('all')
+  const [visibleLimit, setVisibleLimit] = useState(120)
 
   const favTracks = tracks.filter(t => t.favorite)
   const favVideos = videos.filter(v => v.favorite)
+  const shownTracks = favTracks.slice(0, visibleLimit)
+  const shownVideos = favVideos.slice(0, visibleLimit)
   const total = favTracks.length + favVideos.length
   const showMusic = tab !== 'videos'
   const showVideos = tab !== 'music'
+  const hasMore = (showVideos && favVideos.length > visibleLimit) || (showMusic && favTracks.length > visibleLimit)
 
   return (
     <div className="fade-in">
@@ -52,7 +56,7 @@ export default function Favourites() {
         <div className="section">
           <div className="section-header"><div className="section-title">Videos</div></div>
           <div className="grid">
-            {favVideos.map(v => (
+            {shownVideos.map(v => (
               <div key={v.id} className="card media-card" onClick={() => { playVideo(v.id); navigate('/video/' + v.id) }}>
                 <div className="media-thumb vp-card-thumb" style={{ aspectRatio: '16/9' }}>
                   {v.thumbnail ? <img src={v.thumbnail} alt={v.name} loading="lazy" /> : <div className="thumb-fallback"><VideoIcon size={26} color="var(--accent)" /></div>}
@@ -85,7 +89,7 @@ export default function Favourites() {
         <div className="section">
           <div className="section-header"><div className="section-title">Music</div></div>
           <div>
-            {favTracks.map(t => (
+            {shownTracks.map(t => (
               <div key={t.id} className="list-row" onClick={() => playTrack(t.id, favTracks.map(x => x.id))} style={{ cursor: 'pointer' }}>
                 <div className="thumb"><Cover src={t.cover} alt={t.name + ' artwork'} /></div>
                 <div style={{ flex: 1, minWidth: 0 }}>
@@ -106,6 +110,12 @@ export default function Favourites() {
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {hasMore && (
+        <div className="show-more-row">
+          <button type="button" className="btn btn-ghost" onClick={() => setVisibleLimit(n => n + 120)}>Show more favourites</button>
         </div>
       )}
 

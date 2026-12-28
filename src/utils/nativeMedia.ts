@@ -391,8 +391,18 @@ async function doImport(kind: 'audio' | 'video' | 'all', userInitiated: boolean)
       videos: [...s.videos, ...newVideos],
     }))
   }
-  for (const [id, patch] of videoUpdates) useStore.getState().updateVideo(id, patch)
-  for (const [id, patch] of audioUpdates) useStore.getState().updateTrack(id, patch)
+  // One store update for all changed rows. Calling updateVideo/updateTrack once per item
+  // copied the complete library for every row and could freeze the app on a large scan.
+  if (videoUpdates.size || audioUpdates.size) {
+    useStore.setState((s) => ({
+      videos: videoUpdates.size
+        ? s.videos.map((v) => { const p = videoUpdates.get(v.id); return p ? { ...v, ...p } : v })
+        : s.videos,
+      tracks: audioUpdates.size
+        ? s.tracks.map((t) => { const p = audioUpdates.get(t.id); return p ? { ...t, ...p } : t })
+        : s.tracks,
+    }))
+  }
   useStore.getState().setSettings({ lastScanAt: Date.now() })
 
   const addedAudio = newTracks.length
@@ -469,44 +479,60 @@ async function enrichNativeVideos(
 
   let done = 0
   let thumbs = 0
+  // Thumbnail results are applied in small batches. One store write per video copied the
+  // complete video list for every thumbnail and made background scanning very heavy.
+  const pendingPatches = new Map<string, Partial<VideoItem>>()
+  const flushPatches = () => {
+    if (!pendingPatches.size) return
+    const batch = new Map(pendingPatches)
+    pendingPatches.clear()
+    useStore.setState((s) => ({
+      videos: s.videos.map((x) => {
+        const p = batch.get(x.id)
+        if (!p) return x
+        // Never throw away a thumbnail that arrived from another source while this ran.
+        const merged = p.thumbnail || !x.thumbnail ? p : { ...p, thumbnail: x.thumbnail }
+        return { ...x, ...merged }
+      }),
+    }))
+  }
   for (const v of targets) {
     // Stop the loop as soon as playback starts; remaining items are tried on a later scan.
     if (skipIfPlaying && mediaIsPlaying()) break
     const fid = v.fileId as string
     const uri = uriByFileId.get(fid)
-    const cur = useStore.getState().videos.find((x) => x.id === v.id)
-    if (cur) {
-      const patch: Partial<VideoItem> = { thumbTriedAt: Date.now() }
-      if (!cur.thumbnail) {
-        // A cached thumbnail is reused at once. A missing one is built once and then cached.
-        const cachedThumb = uri ? nativeGetCachedThumbnail(uri) : null
-        if (cachedThumb) { patch.thumbnail = cachedThumb; thumbs++ }
-        else if (uri) {
-          try {
-            const th = await nativeMediaThumbnail(uri)
-            if (th && th.startsWith('data:image')) { patch.thumbnail = th; thumbs++ }
-          } catch { /* ignore */ }
-        }
-        if (!patch.thumbnail && cur.url) {
-          try {
-            const info = await probeVideo(cur.url)
-            if (info.thumb) { patch.thumbnail = info.thumb; thumbs++ }
-            if (!cur.duration && info.duration > 0) patch.duration = info.duration
-            if (!cur.width && info.width > 0) { patch.width = info.width; patch.height = info.height }
-          } catch { /* ignore */ }
-        }
-      } else if (!cur.duration && cur.url) {
-        try { const d = await probeAudio(cur.url); if (d > 0) patch.duration = d } catch { /* ignore */ }
+    const patch: Partial<VideoItem> = { thumbTriedAt: Date.now() }
+    if (!v.thumbnail) {
+      // A cached thumbnail is reused at once. A missing one is built once and then cached.
+      const cachedThumb = uri ? nativeGetCachedThumbnail(uri) : null
+      if (cachedThumb) { patch.thumbnail = cachedThumb; thumbs++ }
+      else if (uri) {
+        try {
+          const th = await nativeMediaThumbnail(uri)
+          if (th && th.startsWith('data:image')) { patch.thumbnail = th; thumbs++ }
+        } catch { /* ignore */ }
       }
-      useStore.getState().updateVideo(v.id, patch)
+      if (!patch.thumbnail && v.url) {
+        try {
+          const info = await probeVideo(v.url)
+          if (info.thumb) { patch.thumbnail = info.thumb; thumbs++ }
+          if (!v.duration && info.duration > 0) patch.duration = info.duration
+          if (!v.width && info.width > 0) { patch.width = info.width; patch.height = info.height }
+        } catch { /* ignore */ }
+      }
+    } else if (!v.duration && v.url) {
+      try { const d = await probeAudio(v.url); if (d > 0) patch.duration = d } catch { /* ignore */ }
     }
+    pendingPatches.set(v.id, { ...(pendingPatches.get(v.id) || {}), ...patch })
     done++
+    if (done % 10 === 0) flushPatches()
     setScan({
       phase: 'enriching',
       message: `Building video thumbnails… ${done} of ${targets.length}`,
       progress: { done, total: targets.length },
     })
   }
+  flushPatches()
 
   setScan({ phase: 'done', progress: { done, total: targets.length } })
   onDone()
@@ -605,16 +631,17 @@ export async function hydrateCachedThumbnails(): Promise<number> {
   if (!hasNative('getCachedThumbnail')) return 0
   const initial = useStore.getState().videos.filter(v => !v.thumbnail && v.source === 'device' && v.uri)
   if (!initial.length) return 0
-  const ids = initial.map(v => v.id)
-  const CHUNK = 30
+  const candidates = initial.map(v => ({ id: v.id, uri: v.uri as string }))
+  const CHUNK = 40
   let applied = 0
-  for (let start = 0; start < ids.length; start += CHUNK) {
+  for (let start = 0; start < candidates.length; start += CHUNK) {
+    const byId = new Map(useStore.getState().videos.map(v => [v.id, v]))
     const found = new Map<string, string>()
-    for (const id of ids.slice(start, start + CHUNK)) {
-      const v = useStore.getState().videos.find(x => x.id === id)
-      if (!v || v.thumbnail || !v.uri) continue
-      const data = nativeGetCachedThumbnail(v.uri)
-      if (data) found.set(id, data)
+    for (const c of candidates.slice(start, start + CHUNK)) {
+      const v = byId.get(c.id)
+      if (!v || v.thumbnail) continue
+      const data = nativeGetCachedThumbnail(c.uri)
+      if (data) found.set(c.id, data)
     }
     if (found.size) {
       applied += found.size

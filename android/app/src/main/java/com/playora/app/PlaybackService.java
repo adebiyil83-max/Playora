@@ -71,6 +71,9 @@ public class PlaybackService extends Service {
     private long durationMs = 0;
     private Bitmap artworkBitmap = null;
     private String artworkBitmapKey = "";
+    private String lastMetadataKey = "";
+    private String lastNotifyKey = "";
+    private final android.os.Handler mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final ExecutorService artPool = Executors.newSingleThreadExecutor();
 
     @Override
@@ -194,6 +197,14 @@ public class PlaybackService extends Service {
     private void applyState() {
         updateSession();
         try {
+            // Rebuilding an identical notification (for example when the progress is paused)
+            // is wasted work. Only build and post it when something visible changed.
+            long artId = artworkBitmap == null ? 0 : System.identityHashCode(artworkBitmap);
+            String notifyKey = title + '\u0001' + artist + '\u0001' + album + '\u0001' + playing + '\u0001'
+                    + hasPrev + '\u0001' + hasNext + '\u0001' + positionMs + '\u0001' + durationMs + '\u0001'
+                    + isVideo + '\u0001' + artId;
+            if (inForeground && notifyKey.equals(lastNotifyKey)) return;
+            lastNotifyKey = notifyKey;
             Notification n = buildNotification();
             if (!inForeground) {
                 try {
@@ -235,6 +246,7 @@ public class PlaybackService extends Service {
             runOnMain(() -> {
                 if (target.equals(artworkBitmapKey)) {
                     artworkBitmap = bmp;
+                    lastNotifyKey = "";
                     updateSession();
                     if (inForeground) {
                         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
@@ -246,7 +258,7 @@ public class PlaybackService extends Service {
     }
 
     private void runOnMain(Runnable r) {
-        try { new android.os.Handler(getMainLooper()).post(r); } catch (Throwable t) { r.run(); }
+        try { mainHandler.post(r); } catch (Throwable t) { r.run(); }
     }
 
     private Bitmap decodeArtwork(String url) {
@@ -293,13 +305,20 @@ public class PlaybackService extends Service {
     private void updateSession() {
         if (session == null) return;
         try {
-            MediaMetadata.Builder md = new MediaMetadata.Builder()
-                    .putString(MediaMetadata.METADATA_KEY_TITLE, title == null || title.isEmpty() ? "PLAYORA" : title)
-                    .putString(MediaMetadata.METADATA_KEY_ARTIST, artist == null || artist.isEmpty() ? "PLAYORA" : artist)
-                    .putString(MediaMetadata.METADATA_KEY_ALBUM, album == null ? "" : album)
-                    .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs);
-            if (artworkBitmap != null) md.putBitmap(MediaMetadata.METADATA_KEY_ART, artworkBitmap);
-            session.setMetadata(md.build());
+            // Metadata (with the artwork bitmap) is only sent to the system when it really
+            // changes. Sending the bitmap every second made long playback heavy and unstable.
+            long artId = artworkBitmap == null ? 0 : System.identityHashCode(artworkBitmap);
+            String metaKey = title + '\u0001' + artist + '\u0001' + album + '\u0001' + durationMs + '\u0001' + artId;
+            if (!metaKey.equals(lastMetadataKey)) {
+                lastMetadataKey = metaKey;
+                MediaMetadata.Builder md = new MediaMetadata.Builder()
+                        .putString(MediaMetadata.METADATA_KEY_TITLE, title == null || title.isEmpty() ? "PLAYORA" : title)
+                        .putString(MediaMetadata.METADATA_KEY_ARTIST, artist == null || artist.isEmpty() ? "PLAYORA" : artist)
+                        .putString(MediaMetadata.METADATA_KEY_ALBUM, album == null ? "" : album)
+                        .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs);
+                if (artworkBitmap != null) md.putBitmap(MediaMetadata.METADATA_KEY_ART, artworkBitmap);
+                session.setMetadata(md.build());
+            }
             long actions = PlaybackState.ACTION_PLAY
                     | PlaybackState.ACTION_PAUSE
                     | PlaybackState.ACTION_PLAY_PAUSE
@@ -400,6 +419,9 @@ public class PlaybackService extends Service {
         session = null;
         try { stopForegroundCompat(); } catch (Throwable t) { }
         try { artPool.shutdownNow(); } catch (Throwable t) { }
+        try { mainHandler.removeCallbacksAndMessages(null); } catch (Throwable t) { }
+        try { if (artworkBitmap != null && !artworkBitmap.isRecycled()) artworkBitmap.recycle(); } catch (Throwable t) { }
+        artworkBitmap = null;
         super.onDestroy();
     }
 

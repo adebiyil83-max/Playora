@@ -61,12 +61,19 @@ import SplashScreen from './components/SplashScreen'
 import { hydrateCachedThumbnails } from './utils/nativeMedia'
 
 export default function App() {
-  const settings = useStore(s => s.settings)
+  // Narrow subscriptions: a volume or subtitle change must not reload the complete page tree.
+  const appLock = useStore(s => s.settings.appLock)
+  const appLockPin = useStore(s => s.settings.appLockPin)
+  const theme = useStore(s => s.settings.theme)
+  const accent = useStore(s => s.settings.accent)
+  const fontScale = useStore(s => s.settings.fontScale)
+  const customAccent = useStore(s => s.settings.customAccent)
+  const lowMemoryMode = useStore(s => s.settings.lowMemoryMode)
   const [fullPlayerTab, setFullPlayerTab] = useState<PlayerTab | null>(null)
   const [unlocked, setUnlocked] = useState(false)
   const [showSplash, setShowSplash] = useState(true)
   const location = useLocation()
-  const lockActive = !!settings.appLock && /^\d{4,6}$/.test(settings.appLockPin || '') && !unlocked
+  const lockActive = !!appLock && /^\d{4,6}$/.test(appLockPin || '') && !unlocked
 
   // Smart Home remote control: another PLAYORA tab/window sends play, pause, next, prev, volume.
   useEffect(() => {
@@ -110,7 +117,7 @@ export default function App() {
 
   // Show cached movie thumbnails immediately at start, in small background chunks.
   useEffect(() => {
-    const t = window.setTimeout(() => { void hydrateCachedThumbnails().catch(() => { /* ignore */ }) }, 300)
+    const t = window.setTimeout(() => { void hydrateCachedThumbnails().catch(() => { /* ignore */ }) }, 900)
     return () => window.clearTimeout(t)
   }, [])
 
@@ -135,27 +142,27 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', settings.theme)
-    document.documentElement.setAttribute('data-accent', settings.accent)
-    document.documentElement.style.fontSize = (16 * (settings.fontScale || 1)) + 'px'
-  }, [settings.theme, settings.accent, settings.fontScale])
+    document.documentElement.setAttribute('data-theme', theme)
+    document.documentElement.setAttribute('data-accent', accent)
+    document.documentElement.style.fontSize = (16 * (fontScale || 1)) + 'px'
+  }, [theme, accent, fontScale])
 
   // custom accent colour from PLAYORA Personalise
   useEffect(() => {
     const root = document.documentElement
-    if (settings.customAccent && /^#[0-9a-fA-F]{6}$/.test(settings.customAccent)) {
-      root.style.setProperty('--accent', settings.customAccent)
-      root.style.setProperty('--accent-glow', settings.customAccent + '59')
+    if (customAccent && /^#[0-9a-fA-F]{6}$/.test(customAccent)) {
+      root.style.setProperty('--accent', customAccent)
+      root.style.setProperty('--accent-glow', customAccent + '59')
     } else {
       root.style.removeProperty('--accent')
       root.style.removeProperty('--accent-glow')
     }
-  }, [settings.customAccent])
+  }, [customAccent])
 
   // low-memory mode: reduce animations
   useEffect(() => {
-    document.documentElement.classList.toggle('low-mem', !!settings.lowMemoryMode)
-  }, [settings.lowMemoryMode])
+    document.documentElement.classList.toggle('low-mem', !!lowMemoryMode)
+  }, [lowMemoryMode])
 
   // the sleep timer itself runs in AudioEngine (with fade-out), on every page
 
@@ -199,7 +206,7 @@ export default function App() {
 
   const splash = showSplash ? <SplashScreen onDone={() => setShowSplash(false)} /> : null
 
-  if (lockActive) return <>{splash}<AppLock pin={settings.appLockPin} onUnlock={() => setUnlocked(true)} /></>
+  if (lockActive) return <>{splash}<AppLock pin={appLockPin} onUnlock={() => setUnlocked(true)} /></>
 
   return (
     <>

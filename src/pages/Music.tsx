@@ -1,4 +1,4 @@
-import { useRef, useState, useMemo, useEffect } from 'react'
+import { useRef, useState, useMemo, useEffect, useDeferredValue } from 'react'
 import { useStore } from '../store'
 import { formatTime, formatBytes } from '../utils/format'
 import { addSessionRoot } from '../utils/device'
@@ -52,6 +52,9 @@ export default function Music() {
   const removeTrack = useStore(s => s.removeTrack)
   const fileRef = useRef<HTMLInputElement>(null)
   const [q, setQ] = useState('')
+  // Typing stays instant while the large list filters in the background.
+  const dq = useDeferredValue(q)
+  const [visibleLimit, setVisibleLimit] = useState(120)
   const [sort, setSort] = useState('name')
   const [view, setView] = useState<View>('songs')
   const [drill, setDrill] = useState<string | null>(null)
@@ -73,7 +76,7 @@ export default function Music() {
   useEffect(() => () => { if (holdTimer.current !== null) window.clearTimeout(holdTimer.current) }, [])
 
   const matches = (t: Track) => {
-    const low = q.trim().toLowerCase()
+    const low = dq.trim().toLowerCase()
     if (!low) return true
     return [t.name, t.artist, t.album, t.genre, t.fileName || ''].some(x => (x || '').toLowerCase().includes(low))
   }
@@ -95,7 +98,10 @@ export default function Music() {
     if (view === 'played') return arr.filter(t => t.lastPlayedAt).slice(0, 40)
     if (view === 'added') return arr.slice(0, 60)
     return arr
-  }, [tracks, q, sort, view, drill])
+  }, [tracks, dq, sort, view, drill])
+
+  // Large libraries: render 120 rows first and add more on request, so the first paint is fast.
+  useEffect(() => { setVisibleLimit(120) }, [dq, sort, view, drill])
 
   const groups = useMemo(() => {
     if (!GROUP_VIEWS.includes(view)) return []
@@ -107,7 +113,7 @@ export default function Music() {
       else map.set(k, { key: k, count: 1, cover: t.cover })
     })
     return Array.from(map.values()).sort((a, b) => a.key.localeCompare(b.key))
-  }, [tracks, view, q])
+  }, [tracks, view, dq])
 
   const pickFiles = (files: FileList | null) => {
     if (files?.length) addSessionRoot(files, { name: 'Selected files' })
@@ -376,7 +382,7 @@ export default function Music() {
             )}
           </div>
           <div className={layout === 'grid' ? 'grid' : ''}>
-            {filtered.map(t => {
+            {filtered.slice(0, visibleLimit).map(t => {
               if (layout === 'grid') {
                 return (
                   <div key={t.id} className={'card media-card' + (selectMode ? ' selecting' : '') + (selectedIds.has(t.id) ? ' selected' : '')}
@@ -439,6 +445,12 @@ export default function Music() {
             })}
           </div>
         </>
+      )}
+
+      {!showGroups && filtered.length > visibleLimit && (
+        <div className="show-more-row">
+          <button type="button" className="btn btn-ghost" onClick={() => setVisibleLimit(n => n + 120)}>Show more songs ({filtered.length - visibleLimit} left)</button>
+        </div>
       )}
 
       <AddToPlaylistDialog open={plOpen} playlists={playlists} count={selectedTracks.length} kind="songs" onClose={() => setPlOpen(false)} onPick={addSelectedToPlaylist} onCreate={createAndAddToPlaylist} />

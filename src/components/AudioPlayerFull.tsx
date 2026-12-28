@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useStore } from '../store'
 import { formatTime } from '../utils/format'
 import Visualizer from './Visualizer'
@@ -31,7 +31,9 @@ export default function AudioPlayerFull({ onClose, initialTab = 'player' }: { on
   const queue = player.queue
   const queueIndex = player.queueIndex
   const tracks = useStore(s => s.tracks)
-  const track = tracks.find(t => t.id === currentTrackId) || null
+  // A lookup map keeps the player and the queue fast with a large music library.
+  const trackById = useMemo(() => new Map(tracks.map(t => [t.id, t])), [tracks])
+  const track = currentTrackId ? trackById.get(currentTrackId) || null : null
   const settings = useStore(s => s.settings)
   const playlists = useStore(s => s.playlists)
   const createPlaylist = useStore(s => s.createPlaylist)
@@ -69,7 +71,10 @@ export default function AudioPlayerFull({ onClose, initialTab = 'player' }: { on
 
   if (!track && tab === 'player') return null
 
-  const queueTracks = queue.map(id => tracks.find(t => t.id === id)).filter(Boolean) as NonNullable<typeof track>[]
+  const queueTracks = useMemo(
+    () => queue.map(id => trackById.get(id)).filter(Boolean) as NonNullable<typeof track>[],
+    [queue, trackById],
+  )
 
   const doSaveQueue = () => {
     if (!queue.length) { flash('The queue is empty. Start some music first.'); return }
@@ -231,7 +236,7 @@ export default function AudioPlayerFull({ onClose, initialTab = 'player' }: { on
             ) : (
               <div style={{ maxHeight: 320, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)' }}>
                 {queue.map((tid, i) => {
-                  const t = tracks.find(x => x.id === tid)
+                  const t = trackById.get(tid)
                   if (!t) return null
                   const isCur = i === queueIndex
                   return (

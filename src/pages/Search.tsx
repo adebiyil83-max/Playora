@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useStore } from '../store'
 import { formatBytes, formatTime, formatDuration } from '../utils/format'
@@ -15,8 +15,13 @@ export default function Search() {
   const toggleFavTrack = useStore(s => s.toggleFavoriteTrack)
   const toggleFavVideo = useStore(s => s.toggleFavoriteVideo)
   const [q, setQ] = useState(params.get('q') || '')
+  // Typing stays smooth on a large library: the text field updates at once, the search runs next.
+  const dq = useDeferredValue(q)
+  const [trackLimit, setTrackLimit] = useState(80)
+  const [videoLimit, setVideoLimit] = useState(60)
   const [f, setF] = useState<SearchFilters>({ ...defaultFilters })
   const [showAdvanced, setShowAdvanced] = useState(false)
+  useEffect(() => { setTrackLimit(80); setVideoLimit(60) }, [dq, f.kind, f.field, f.artist, f.album, f.genre, f.folder, f.format, f.minDuration, f.maxDuration, f.minSizeMB, f.maxSizeMB, f.sort])
 
   const setField = <K extends keyof SearchFilters>(k: K, v: SearchFilters[K]) => setF(prev => ({ ...prev, [k]: v }))
 
@@ -31,7 +36,7 @@ export default function Search() {
   const albums = useMemo(() => Array.from(new Set(tracks.map(t => t.album).filter(Boolean))).sort(), [tracks])
   const genres = useMemo(() => Array.from(new Set(tracks.map(t => t.genre).filter(Boolean))).sort(), [tracks])
 
-  const result = useMemo(() => searchLibrary(tracks, videos, { ...f, q }), [tracks, videos, f, q])
+  const result = useMemo(() => searchLibrary(tracks, videos, { ...f, q: dq }), [tracks, videos, f, dq])
   const activeFilters = [f.artist, f.album, f.genre, f.folder, f.format].filter(Boolean).length +
     (f.minDuration > 0 ? 1 : 0) + (f.maxDuration > 0 ? 1 : 0) + (f.minSizeMB > 0 ? 1 : 0) + (f.maxSizeMB > 0 ? 1 : 0)
 
@@ -148,7 +153,7 @@ export default function Search() {
           {result.tracks.length > 0 && (
             <div className="section">
               <div className="section-title" style={{ marginBottom: 8 }}><Music2 size={16} style={{ verticalAlign: 'middle' }} /> Music ({result.tracks.length})</div>
-              {result.tracks.map(t => (
+              {result.tracks.slice(0, trackLimit).map(t => (
                 <div key={t.id} className="list-row" onClick={() => playTrack(t.id, result.tracks.map(x => x.id))}>
                   <div className="thumb">{t.cover ? <img src={t.cover} alt="" /> : <Music2 size={18} color="var(--fg-muted)" />}</div>
                   <div style={{ flex: 1, minWidth: 0 }}>
@@ -163,6 +168,11 @@ export default function Search() {
                   </button>
                 </div>
               ))}
+              {result.tracks.length > trackLimit && (
+                <div className="show-more-row">
+                  <button type="button" className="btn btn-ghost" onClick={() => setTrackLimit(n => n + 100)}>Show more music ({result.tracks.length - trackLimit} left)</button>
+                </div>
+              )}
               {result.tracks.length > 1 && (
                 <button className="btn btn-primary" style={{ marginTop: 8 }} onClick={() => playTrack(result.tracks[0].id, result.tracks.map(x => x.id))}><Play size={14} /> Play all music results</button>
               )}
@@ -173,7 +183,7 @@ export default function Search() {
             <div className="section">
               <div className="section-title" style={{ marginBottom: 8 }}><VideoIcon size={16} style={{ verticalAlign: 'middle' }} /> Videos ({result.videos.length})</div>
               <div className="grid">
-                {result.videos.map(v => (
+                {result.videos.slice(0, videoLimit).map(v => (
                   <div key={v.id} className="card media-card" onClick={() => { playVideo(v.id); navigate('/video/' + v.id) }}>
                     <div className="media-thumb" style={{ aspectRatio: '16/9' }}>
                       {v.thumbnail ? <img src={v.thumbnail} alt="" /> : <VideoIcon size={30} />}
@@ -191,6 +201,11 @@ export default function Search() {
                   </div>
                 ))}
               </div>
+              {result.videos.length > videoLimit && (
+                <div className="show-more-row">
+                  <button type="button" className="btn btn-ghost" onClick={() => setVideoLimit(n => n + 60)}>Show more videos ({result.videos.length - videoLimit} left)</button>
+                </div>
+              )}
             </div>
           )}
         </>

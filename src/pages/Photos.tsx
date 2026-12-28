@@ -78,6 +78,7 @@ export default function Photos() {
   const toggleFavoritePhoto = useStore(s => s.toggleFavoritePhoto)
   const fileRef = useRef<HTMLInputElement>(null)
   const [filter, setFilter] = useState<Filter>('all')
+  const [visibleLimit, setVisibleLimit] = useState(120)
   const [toast, setToast] = useState('')
   const [scanning, setScanning] = useState(false)
   const [viewerId, setViewerId] = useState<string | null>(null)
@@ -97,6 +98,8 @@ export default function Photos() {
     else if (filter === 'downloads') list = list.filter(isDownload)
     return [...list].sort((a, b) => Math.max(b.lastModified || 0, b.addedAt) - Math.max(a.lastModified || 0, a.addedAt))
   }, [photos, filter])
+
+  useEffect(() => { setVisibleLimit(120) }, [filter])
 
   const viewerPhoto = viewerId ? photos.find(p => p.id === viewerId) || null : null
   const viewerIndex = viewerId ? filtered.findIndex(p => p.id === viewerId) : -1
@@ -244,14 +247,21 @@ export default function Photos() {
       ) : filtered.length === 0 ? (
         <div className="empty"><h3>No photos in this view</h3><p>Choose another photo filter.</p></div>
       ) : (
-        <div className="photo-grid">
-          {filtered.map(p => (
-            <button key={p.id} type="button" className="photo-card" onClick={() => openViewer(p)} aria-label={'Open ' + p.name}>
-              <PhotoThumb photo={p} />
-              {p.favorite && <span className="photo-fav" aria-hidden="true"><Heart size={12} fill="currentColor" /></span>}
-            </button>
-          ))}
-        </div>
+        <>
+          <div className="photo-grid">
+            {filtered.slice(0, visibleLimit).map(p => (
+              <button key={p.id} type="button" className="photo-card" onClick={() => openViewer(p)} aria-label={'Open ' + p.name}>
+                <PhotoThumb photo={p} />
+                {p.favorite && <span className="photo-fav" aria-hidden="true"><Heart size={12} fill="currentColor" /></span>}
+              </button>
+            ))}
+          </div>
+          {filtered.length > visibleLimit && (
+            <div className="show-more-row">
+              <button type="button" className="btn btn-ghost" onClick={() => setVisibleLimit(n => n + 240)}>Show more photos ({filtered.length - visibleLimit} left)</button>
+            </div>
+          )}
+        </>
       )}
 
       {viewerPhoto && (

@@ -81,9 +81,10 @@ input, select, textarea { font-family: inherit; }
 }
 .topbar {
   display: flex; align-items: center; gap: 12px; padding: 12px 18px;
-  background: color-mix(in srgb, var(--bg-elev) 88%, transparent);
+  /* Solid bar: a live background blur re-ran on every scroll frame in the Android WebView
+     and made scrolling over large lists stutter. */
+  background: color-mix(in srgb, var(--bg-elev) 97%, transparent);
   border-bottom: 1px solid var(--border);
-  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
   flex-shrink: 0; z-index: 20; min-width: 0; max-width: 100%;
 }
 .topbar > .btn { flex-shrink: 0; white-space: nowrap; }
@@ -108,10 +109,9 @@ input, select, textarea { font-family: inherit; }
 
 .bottomnav {
   display: flex; justify-content: space-around; align-items: center;
-  background: color-mix(in srgb, var(--bg-elev) 92%, transparent);
+  background: color-mix(in srgb, var(--bg-elev) 98%, transparent);
   border-top: 1px solid var(--border);
   padding: 8px 4px calc(8px + env(safe-area-inset-bottom, 0px)); flex-shrink: 0;
-  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
   position: relative; z-index: 15;
 }
 .navitem { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11px; color: var(--fg-muted); padding: 6px 10px; border-radius: 10px; transition: color .2s, background .2s; }
@@ -168,7 +168,6 @@ input, select, textarea { font-family: inherit; }
   position: relative; flex-shrink: 0; z-index: 16;
   background: var(--bg-elev); border-top: 1px solid var(--border);
   padding: 10px 16px; display: flex; align-items: center; gap: 12px;
-  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
 }
 
 .row { display: flex; align-items: center; gap: 10px; }
@@ -309,8 +308,8 @@ input, select, textarea { font-family: inherit; }
   position: absolute; right: 10px; bottom: 132px; z-index: 12;
   width: min(360px, calc(100% - 20px)); max-height: min(56%, 350px); overflow-y: auto;
   padding: 10px 11px; border-radius: 14px; display: flex; flex-direction: column; gap: 6px;
-  background: rgba(10, 10, 12, .9); border: 1px solid rgba(255,255,255,.18); color: #fff;
-  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  /* No live blur over the playing video: it costs GPU time on every video frame. */
+  background: rgba(10, 10, 12, .96); border: 1px solid rgba(255,255,255,.18); color: #fff;
   box-shadow: 0 10px 30px rgba(0,0,0,.5);
   overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y;
   animation: vpFadeIn .16s ease;
@@ -475,9 +474,8 @@ input, select, textarea { font-family: inherit; }
 .vp-settings-drawer {
   position: absolute; top: calc(8px + max(env(safe-area-inset-top, 0px), var(--vp-inset-top, 0px))); right: max(8px, env(safe-area-inset-right, 0px));
   width: min(420px, calc(100% - 44px)); max-height: min(80%, 640px); z-index: 30;
-  overflow-y: auto; padding: 14px; border-radius: 16px; background: color-mix(in srgb, var(--bg-elev) 94%, transparent); color: var(--fg);
+  overflow-y: auto; padding: 14px; border-radius: 16px; background: color-mix(in srgb, var(--bg-elev) 98%, transparent); color: var(--fg);
   border: 1px solid var(--border); box-shadow: 0 16px 44px rgba(0,0,0,.55);
-  backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
   animation: vpSlideIn .2s ease; overscroll-behavior: contain; touch-action: pan-y;
 }
 .vp-settings-drawer .chip.active { background: color-mix(in srgb, var(--fg) 14%, transparent); color: var(--fg); border: 1px solid color-mix(in srgb, var(--fg) 55%, transparent); box-shadow: none; }
@@ -786,7 +784,10 @@ img, video, canvas { max-width: 100%; }
 }
 .content { scroll-padding-top: 100px; }
 /* Large libraries: off-screen cards skip layout and paint until they scroll near the screen. */
-.media-card, .list-row, .photo-card { content-visibility: auto; contain-intrinsic-size: 240px 220px; }
+.media-card, .list-row, .photo-card { content-visibility: auto; }
+.media-card { contain-intrinsic-size: auto 230px; }
+.list-row { contain-intrinsic-size: auto 64px; }
+.photo-card { contain-intrinsic-size: auto 120px; }
 .photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(120px, 30vw), 1fr)); gap: 6px; }
 .photo-card { position: relative; display: block; padding: 0; border: 0; background: var(--bg-elev); border-radius: 8px; overflow: hidden; aspect-ratio: 1 / 1; cursor: pointer; }
 .photo-thumb, .photo-thumb-fallback { width: 100%; height: 100%; display: grid; place-items: center; background: var(--bg-hover); }

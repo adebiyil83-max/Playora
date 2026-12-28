@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { persist, createJSONStorage } from 'zustand/middleware'
+import { persist, type PersistStorage } from 'zustand/middleware'
 import type {
   Track, VideoItem, PhotoItem, Playlist, AppSettings, PlayerState, Collection, WatchlistItem, DeviceRoot, SavedQueue,
   PlaybackProfile, VideoBookmark, NetworkServer, SmartCollection, SmartRule, ListeningMode, PlaybackSchedule,
@@ -242,18 +242,21 @@ interface PlayEvent { id: string; kind: 'audio' | 'video'; ts: number }
 const uid = () => Math.random().toString(36).slice(2) + Date.now().toString(36)
 
 // Storage that never throws (for example when the browser storage quota is full).
-// Writes are batched: playback position saves, scans and bulk edits can update the state many
-// times each second. Without batching, every update serialised the whole library to JSON on the
-// main thread and made the interface lag. The latest state is written at most every 500 ms and
-// flushed before the app is closed or sent to the background.
-let pendingSave: { name: string; value: string } | null = null
+// Playback position saves, scans and bulk edits update the state many times each second.
+// Without batching, every update serialised the whole library to JSON on the main thread and
+// made the app lag. Now the state is only kept as a reference and the whole library is turned
+// into JSON once per save window (800 ms), just before it is written. It is flushed before the
+// app is closed or sent to the background, so nothing is lost.
+let pendingSave: { name: string; value: unknown } | null = null
 let saveTimer: number | null = null
 function flushSave() {
   if (saveTimer !== null) { try { clearTimeout(saveTimer) } catch { /* ignore */ } saveTimer = null }
   const p = pendingSave
   pendingSave = null
   if (!p) return
-  try { localStorage.setItem(p.name, p.value) } catch (e) { console.warn('PLAYORA: could not save library', e) }
+  let text = ''
+  try { text = JSON.stringify(p.value) } catch (e) { console.warn('PLAYORA: could not serialise library', e); return }
+  try { localStorage.setItem(p.name, text) } catch (e) { console.warn('PLAYORA: could not save library', e) }
 }
 if (typeof window !== 'undefined') {
   try {
@@ -262,14 +265,43 @@ if (typeof window !== 'undefined') {
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave() })
   } catch { /* ignore */ }
 }
-const safeStorage = {
-  getItem: (name: string) => { try { return localStorage.getItem(name) } catch { return null } },
-  setItem: (name: string, value: string) => {
+const deferredStorage: PersistStorage<any> = {
+  getItem: (name: string) => {
+    try {
+      const raw = localStorage.getItem(name)
+      return raw ? JSON.parse(raw) : null
+    } catch { return null }
+  },
+  setItem: (name: string, value: any) => {
     pendingSave = { name, value }
     if (saveTimer !== null) return
-    saveTimer = window.setTimeout(flushSave, 500)
+    // Small timeout so the write happens after the current tap, scroll or video frame.
+    saveTimer = window.setTimeout(flushSave, 800)
   },
-  removeItem: (name: string) => { pendingSave = null; try { localStorage.removeItem(name) } catch { /* ignore */ } },
+  removeItem: (name: string) => {
+    pendingSave = null
+    try { localStorage.removeItem(name) } catch { /* ignore */ }
+  },
+}
+
+// Device video thumbnails are large data URLs and are never saved. This keeps the last
+// stripped list, so a playback-position update does not copy the complete video list again.
+let strippedSource: VideoItem[] | null = null
+let strippedResult: VideoItem[] | null = null
+function stripDeviceVideoThumbs(videos: VideoItem[]): VideoItem[] {
+  if (videos === strippedSource && strippedResult) return strippedResult
+  let changed = false
+  const out = videos.map(v => {
+    if (v.source === 'device' && v.thumbnail && v.thumbnail.startsWith('data:')) {
+      changed = true
+      return { ...v, thumbnail: null }
+    }
+    return v
+  })
+  const result = changed ? out : videos
+  strippedSource = videos
+  strippedResult = result
+  return result
 }
 
 function snapshotModeSettings(s: AppSettings): Partial<AppSettings> {
@@ -721,11 +753,11 @@ export const useStore = create<AppState>()(
     {
       name: 'playora-store',
       version: 2,
-      storage: createJSONStorage(() => safeStorage),
+      storage: deferredStorage,
       partialize: (s) => ({
         tracks: s.tracks,
         // Device video thumbnails can be large. Keep them in memory only; they are rebuilt on the next scan.
-        videos: s.videos.map(v => (v.source === 'device' && v.thumbnail && v.thumbnail.startsWith('data:') ? { ...v, thumbnail: null } : v)),
+        videos: stripDeviceVideoThumbs(s.videos),
         photos: s.photos.filter(p => p.source !== 'picked'),
         playlists: s.playlists,
         collections: s.collections, watchlist: s.watchlist, playHistory: s.playHistory,

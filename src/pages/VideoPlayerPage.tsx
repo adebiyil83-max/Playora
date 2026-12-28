@@ -540,7 +540,9 @@ export default function VideoPlayerPage() {
       const cue = cuesRef.current.find(c => t >= c.start + off && t <= c.end + off)
       setSubtitleText(cue ? cue.text : '')
       const now = Date.now()
-      if (now - lastSaveRef.current > 2000) {
+      // Save the resume point every 5 seconds, not every 2 seconds. Each save copies the video
+      // list in the shared store and is written to storage, so a longer gap keeps playback smooth.
+      if (now - lastSaveRef.current > 5000) {
         lastSaveRef.current = now
         const dur = isFinite(v.duration) ? v.duration : 0
         const nearEnd = dur > 0 && t >= dur - 2
@@ -931,9 +933,11 @@ export default function VideoPlayerPage() {
     }
     if (playing && hasNative('requestNotificationPermission')) { try { nativeRequestNotificationPermission() } catch { /* ignore */ } }
     push()
+    // A paused video sends one update. The 1-second progress update only runs during playback.
+    if (!playing) return
     const iv = window.setInterval(push, 1000)
     return () => window.clearInterval(iv)
-  }, [video?.id, playing, duration, video?.thumbnail, prevEp?.id, nextEp?.id])
+  }, [video?.id, playing, video?.thumbnail, prevEp?.id, nextEp?.id])
 
   // Home-screen video widget: title, thumbnail, progress and buttons.
   useEffect(() => {
@@ -961,9 +965,10 @@ export default function VideoPlayerPage() {
       })
     }
     pushWidget()
+    if (!playing) return
     const iv = window.setInterval(pushWidget, 2000)
     return () => window.clearInterval(iv)
-  }, [video?.id, playing, duration, video?.thumbnail, prevEp?.id, nextEp?.id])
+  }, [video?.id, playing, video?.thumbnail, prevEp?.id, nextEp?.id])
 
   // Returning from the background: continue playback if the user did not pause it.
   useEffect(() => {

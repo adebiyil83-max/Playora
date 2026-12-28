@@ -41,6 +41,7 @@ export default function AudioEngine() {
   const currentTrackId = useStore(s => s.player.currentTrackId)
   const isPlaying = useStore(s => s.player.isPlaying)
   const position = useStore(s => s.player.position)
+  const lastPosPushRef = useRef(0)
   const settings = useStore(s => s.settings)
   const track = useStore(s => s.tracks.find(t => t.id === currentTrackId) || null)
   const queue = useStore(s => s.player.queue)
@@ -406,6 +407,8 @@ export default function AudioEngine() {
       }
     }
     push()
+    // Progress is only pushed while sound is playing. A paused player sends one update and stops.
+    if (!isPlaying) return
     const iv = window.setInterval(push, 1000)
     return () => window.clearInterval(iv)
   }, [currentTrackId, isPlaying, track?.name, track?.artist, track?.album, coverSrc, hasNative('updateMediaSessionFull')])
@@ -432,6 +435,7 @@ export default function AudioEngine() {
       })
     }
     pushWidget()
+    if (!isPlaying) return
     const iv = window.setInterval(pushWidget, 2000)
     return () => window.clearInterval(iv)
   }, [track?.id, track?.name, track?.artist, track?.album, isPlaying, coverSrc, queue.length, queueIndex, duration])
@@ -480,6 +484,11 @@ export default function AudioEngine() {
       if (A !== null && B !== null && a.currentTime >= B) {
         a.currentTime = A
       }
+      // The song clock updates about four times a second. Only copy it to the shared store
+      // twice a second, so the rest of the app is not re-rendered and saved too often.
+      const now = Date.now()
+      if (now - lastPosPushRef.current < 450) return
+      lastPosPushRef.current = now
       useStore.getState().setPosition(a.currentTime)
     }
     a.addEventListener('timeupdate', onTime)

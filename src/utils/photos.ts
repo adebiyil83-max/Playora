@@ -42,21 +42,39 @@ export function getPhotoThumb(photo: PhotoItem): string | null {
   return null
 }
 
+// Failed thumbnail builds are remembered for this session, so a broken picture is not
+// decoded again every time the grid scrolls back to it.
+const THUMB_FAILED = new Set<string>()
+const thumbQueue: { url: string; uri: string; resolve: (v: string | null) => void }[] = []
+let thumbRunning = 0
+const MAX_PHOTO_THUMBS = 3
+
+function pumpPhotoThumbs() {
+  while (thumbRunning < MAX_PHOTO_THUMBS && thumbQueue.length) {
+    const job = thumbQueue.shift()!
+    thumbRunning++
+    nativeMediaThumbnail(job.uri)
+      .then((data) => {
+        if (data) cacheThumb(job.url, data)
+        else THUMB_FAILED.add(job.url)
+        job.resolve(data)
+      })
+      .catch(() => { THUMB_FAILED.add(job.url); job.resolve(null) })
+      .finally(() => { THUMB_PENDING.delete(job.url); thumbRunning--; pumpPhotoThumbs() })
+  }
+}
+
 /** Build a small grid thumbnail once (Android MediaStore) and keep it in memory. */
 export function ensurePhotoThumb(photo: PhotoItem): Promise<string | null> {
   const have = getPhotoThumb(photo)
   if (have) return Promise.resolve(have)
   if (photo.source !== 'device' || !photo.uri) return Promise.resolve(null)
+  if (THUMB_FAILED.has(photo.url)) return Promise.resolve(null)
   const pending = THUMB_PENDING.get(photo.url)
   if (pending) return pending
-  const p = nativeMediaThumbnail(photo.uri)
-    .then((data) => {
-      if (data) cacheThumb(photo.url, data)
-      return data
-    })
-    .catch(() => null)
-    .finally(() => { THUMB_PENDING.delete(photo.url) })
+  const p = new Promise<string | null>((resolve) => { thumbQueue.push({ url: photo.url, uri: photo.uri as string, resolve }) })
   THUMB_PENDING.set(photo.url, p)
+  pumpPhotoThumbs()
   return p
 }
 
@@ -170,13 +188,17 @@ export async function importNativePhotos(opts: { silent?: boolean } = {}): Promi
     ? new Set<string>()
     : new Set(st.photos.filter(p => p.source === 'device' && p.rootId === NATIVE_ROOT_ID && p.fileId && p.fileId.startsWith('native:') && !foundIds.has(p.fileId)).map(p => p.id))
 
-  if (fresh.length || stale.size) {
+  // One store update for the complete scan. Updating one photo at a time copied the whole
+  // photo list again for every changed row and was very slow with large libraries.
+  if (fresh.length || stale.size || updates.size) {
     useStore.setState((s) => ({
-      photos: [...s.photos.filter(p => !stale.has(p.id)), ...fresh],
+      photos: [
+        ...s.photos
+          .filter(p => !stale.has(p.id))
+          .map(p => { const u = updates.get(p.id); return u ? { ...p, ...u } : p }),
+        ...fresh,
+      ],
     }))
-  }
-  for (const [id, patch] of updates) {
-    useStore.setState((s) => ({ photos: s.photos.map(p => p.id === id ? { ...p, ...patch } : p) }))
   }
   const found = res.items.length
   if (found === 0) {
