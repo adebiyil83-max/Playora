@@ -88,7 +88,7 @@ jobs:
           "$BT/apksigner" verify --verbose --print-certs "$APK" > /tmp/new-signing.txt
           grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true' /tmp/new-signing.txt
           grep -q 'Verified using v3 scheme (APK Signature Scheme v3): true' /tmp/new-signing.txt
-          "$BT/apksigner" verify --verbose --min-sdk-21 "$APK" > /tmp/new-v1.txt
+          "$BT/apksigner" verify --verbose --min-sdk-version 21 "$APK" > /tmp/new-v1.txt
           grep -q 'Verified using v1 scheme (JAR signing): true' /tmp/new-v1.txt
           unzip -t "$APK" > /dev/null
           "$BT/zipalign" -c 4 "$APK"
