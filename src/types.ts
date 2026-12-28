@@ -32,6 +32,31 @@ export interface Track {
 
 export type VideoCategory = 'movie' | 'series' | 'short'
 
+export type VideoRepeat = 'off' | 'all' | 'one'
+
+/** A picture from the device photo library (or picked in the browser). Never mixed into Movies or Music. */
+export interface PhotoItem {
+  id: string
+  name: string
+  fileName?: string
+  url: string
+  /** Android MediaStore content URI (used for share, delete and the photo stream). */
+  uri?: string
+  path?: string
+  folder: string
+  size?: number
+  width?: number
+  height?: number
+  lastModified?: number
+  addedAt: number
+  favorite: boolean
+  format?: string
+  mime?: string
+  source?: 'picked' | 'device'
+  fileId?: string
+  rootId?: string
+}
+
 export interface VideoItem {
   id: string
   name: string
@@ -251,6 +276,8 @@ export interface AppSettings {
   monoAudio: boolean
   resumePlayback: boolean
   autoNextEpisode: boolean
+  /** Video player repeat mode: off, repeat all (queue) or repeat one (current video). */
+  videoRepeat: VideoRepeat
   visualizerStyle: 'bars' | 'wave' | 'ring' | 'off'
   playerBackground: 'aurora' | 'midnight' | 'ember' | 'forest' | 'plain'
   dashboardWidgets: string[]

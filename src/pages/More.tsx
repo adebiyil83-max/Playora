@@ -3,7 +3,7 @@ import {
   Music2, Video as VideoIcon, Sliders, Subtitles as SubIcon, Compass, Sparkles, Gauge, Bell,
   Accessibility as AccIcon, Shield, Layers, Home as HomeIcon, Users, Mic,
   Search, Car, Wifi, Archive, Moon, Headphones, PictureInPicture2, CalendarClock, AudioWaveform,
-  Share2, Palette, Brain, ListMusic,
+  Share2, Palette, Brain, ListMusic, Image as ImageIcon,
 } from 'lucide-react'
 
 type ModuleItem = { path: string; label: string; icon: React.ReactNode; note: string }
@@ -13,6 +13,7 @@ const GROUPS: { title: string; note: string; items: ModuleItem[] }[] = [
     title: 'Video & subtitles',
     note: 'Tools for your films, subtitles and video files.',
     items: [
+      { path: '/photos', label: 'Photos', icon: <ImageIcon size={20} />, note: 'View, zoom, share and delete pictures from the phone photo library. Kept separate from Movies and Music.' },
       { path: '/subtitles', label: 'Subtitle Centre', icon: <SubIcon size={20} />, note: 'Edit, sync and export subtitle files, with an optional second language view.' },
       { path: '/video-studio', label: 'Video Studio', icon: <VideoIcon size={20} />, note: 'Preview colour filters, capture frames and trim clips on your device.' },
       { path: '/discovery', label: 'Media Discovery', icon: <Compass size={20} />, note: 'Smart collections and filters across your music and videos.' },

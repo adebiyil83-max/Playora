@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useStore } from '../store'
-import { formatTime, formatDuration } from '../utils/format'
-import { nextEpisode, previousEpisode, seriesInfoOf, episodeLabel } from '../utils/videoOrg'
+import { formatTime, formatDuration, formatClock } from '../utils/format'
+import { nextEpisode, previousEpisode, seriesInfoOf, episodeLabel, buildSeries } from '../utils/videoOrg'
 import { refreshNativeStreamUrls } from '../utils/nativeMedia'
 import {
   hasNative, nativeCast, nativeGetVolume, nativeSetVolume, nativeGetScreenBrightness, nativeSetScreenBrightness, nativeSetOrientation, nativeSetVideoEdgeToEdge, nativeSetVideoStatusBarVisible,
@@ -118,7 +118,7 @@ export default function VideoPlayerPage() {
   const [audioTracks, setAudioTracks] = useState<{ index: number; label: string }[]>([])
   const [activeAudio, setActiveAudio] = useState(0)
   const [mediaError, setMediaError] = useState('')
-  const [nextUp, setNextUp] = useState<{ id: string; label: string } | null>(null)
+  const [nextUp, setNextUp] = useState<{ id: string; label: string; kind?: 'episode' | 'video' } | null>(null)
   const [countdown, setCountdown] = useState<number | null>(null)
   const [castNote, setCastNote] = useState('')
   const [nightMode, setNightMode] = useState(false)
@@ -452,8 +452,13 @@ export default function VideoPlayerPage() {
   }, [])
 
   const goToVideo = (targetId: string) => {
-    const cur = useStore.getState().videos.find(v => v.id === video?.id)
+    const st = useStore.getState()
+    const cur = st.videos.find(v => v.id === video?.id)
     if (cur && !cur.watched) updateVideo(cur.id, { watched: true, position: 0, lastWatchedAt: Date.now() })
+    // A video opened automatically starts from the beginning, never from an old saved position.
+    if (targetId !== video?.id && st.videos.some(v => v.id === targetId)) {
+      updateVideo(targetId, { position: 0, watched: false })
+    }
     setNextUp(null); setCountdown(null)
     playVideo(targetId)
     navigate('/video/' + targetId, { replace: true })
@@ -563,13 +568,55 @@ export default function VideoPlayerPage() {
       setPlaying(false)
       updateVideo(videoId, { position: 0, watched: true, lastWatchedAt: Date.now() })
       const st = useStore.getState()
+      const rep = st.settings.videoRepeat || 'off'
+      // Repeat One: play the same video again. The completed video is never restarted otherwise.
+      if (rep === 'one') {
+        try { v.currentTime = 0; void v.play() } catch { /* ignore */ }
+        setSeekToast('Repeat One · playing this video again')
+        if (seekToastTimer.current !== null) window.clearTimeout(seekToastTimer.current)
+        seekToastTimer.current = window.setTimeout(() => setSeekToast(''), 2200)
+        return
+      }
       const cur = st.videos.find(x => x.id === videoId)
-      const nxt = cur ? nextEpisode(st.videos, cur) : null
-      if (nxt && st.settings.autoNextEpisode) {
+      // Series episodes follow episode order, across seasons. Other videos follow the playback
+      // queue that was opened with them.
+      let nxt = cur ? nextEpisode(st.videos, cur) : null
+      let kind: 'episode' | 'video' = 'episode'
+      if (!nxt && cur) {
+        const info = seriesInfoOf(cur)
+        if (info && rep === 'all') {
+          // End of the series with Repeat All: start again at the first episode.
+          const grp = buildSeries(st.videos).find(g => g.name.toLowerCase() === info.series.toLowerCase())
+          const first = grp?.videos.find(x => x.id !== videoId) || null
+          if (first) nxt = first
+        }
+      }
+      if (!nxt) {
+        kind = 'video'
+        const queue = (st.videoQueue || []).filter(id => id !== videoId)
+        const qi = (st.videoQueue || []).indexOf(videoId)
+        if (qi >= 0) {
+          for (let i = qi + 1; i < (st.videoQueue || []).length; i++) {
+            const id = st.videoQueue[i]
+            if (id !== videoId && st.videos.some(x => x.id === id)) { nxt = st.videos.find(x => x.id === id) || null; break }
+          }
+        }
+        if (!nxt && qi < 0) {
+          const li = st.videos.findIndex(x => x.id === videoId)
+          if (li >= 0 && li < st.videos.length - 1) nxt = st.videos[li + 1]
+        }
+        if (!nxt && rep === 'all' && queue.length) {
+          // End of the queue with Repeat All: start again from the beginning of the queue.
+          const firstId = queue.find(id => id !== videoId)
+          if (firstId) nxt = st.videos.find(x => x.id === firstId) || null
+        }
+      }
+      if (nxt && (st.settings.autoNextEpisode || rep === 'all')) {
         const info = seriesInfoOf(nxt)
-        setNextUp({ id: nxt.id, label: info ? episodeLabel(nxt) + ' · ' + nxt.name.replace(/\.[^.]+$/, '') : nxt.name })
+        setNextUp({ id: nxt.id, kind, label: info ? episodeLabel(nxt) + ' · ' + nxt.name.replace(/\.[^.]+$/, '') : nxt.name })
         setCountdown(8)
       }
+      // No next video and Repeat is off: playback stops normally at the end.
     }
     // A local stream URL can become invalid when Android recreates the app process (the media
     // server picks a new port). On the first error, rebase saved URLs and retry once.
@@ -1124,7 +1171,7 @@ export default function VideoPlayerPage() {
       skipTimer.current = null
       skipRef.current = null
       setSkipInd(null)
-    }, 1300)
+    }, 1800)
   }
 
   const toggleMute = () => {
@@ -1132,6 +1179,17 @@ export default function VideoPlayerPage() {
     if (!v) return
     v.muted = !v.muted
     setMuted(v.muted)
+  }
+
+  const videoRepeat = settings.videoRepeat || 'off'
+  const repeatLabel = videoRepeat === 'one' ? 'Repeat One' : videoRepeat === 'all' ? 'Repeat All' : 'Repeat Off'
+  const cycleVideoRepeat = () => {
+    const next = videoRepeat === 'off' ? 'all' : videoRepeat === 'all' ? 'one' : 'off'
+    setSettings({ videoRepeat: next })
+    setSeekToast('Repeat: ' + (next === 'one' ? 'One' : next === 'all' ? 'All' : 'Off'))
+    if (seekToastTimer.current !== null) window.clearTimeout(seekToastTimer.current)
+    seekToastTimer.current = window.setTimeout(() => setSeekToast(''), 1600)
+    bump()
   }
 
   /** Drop the manual brightness and follow the phone's system brightness again. */
@@ -1544,9 +1602,9 @@ export default function VideoPlayerPage() {
       if (target !== null && start !== null && Math.abs(target - start) >= 0.25) {
         seekTo(target)
         const delta = Math.round(target - start)
-        setSeekToast(`Seeked ${delta >= 0 ? '+' : ''}${delta}s to ${formatTime(target)}`)
+        setSeekToast(`Seeked ${delta >= 0 ? '+' : '\u2212'}${Math.abs(delta)} seconds to ${formatClock(target, dur >= 3600)}`)
         if (seekToastTimer.current !== null) window.clearTimeout(seekToastTimer.current)
-        seekToastTimer.current = window.setTimeout(() => setSeekToast(''), 1600)
+        seekToastTimer.current = window.setTimeout(() => setSeekToast(''), 1800)
         dragValueRef.current = target
         setDragTime(target)
       } else if (target !== null) {
@@ -1737,7 +1795,8 @@ export default function VideoPlayerPage() {
       // so small finger movements change the time only a little. The value never accumulates
       // and never exceeds 15 seconds in one completed drag gesture.
       const dur = durationRef.current || (vref.current && isFinite(vref.current.duration) ? vref.current.duration : 0)
-      const MAX_DRAG_SEEK = 15
+      // 5.5: the drag-to-seek sensitivity is doubled (a full-width drag now covers 30 seconds).
+      const MAX_DRAG_SEEK = 30
       const rel = Math.max(-1, Math.min(1, dx / width))
       const target = Math.max(0, Math.min(dur || 1e9, g.startTime + rel * MAX_DRAG_SEEK))
       const delta = Math.round(target - g.startTime)
@@ -1795,9 +1854,10 @@ export default function VideoPlayerPage() {
       setSwipeSeek(null)
       if (sw && Math.abs(sw.delta) >= 1) {
         seekTo(sw.target)
-        setSeekToast('Seeked to ' + formatTime(sw.target))
+        const hrs = (durationRef.current || 0) >= 3600
+        setSeekToast(`Seeked ${sw.delta >= 0 ? '+' : '\u2212'}${Math.abs(sw.delta)} seconds to ${formatClock(sw.target, hrs)}`)
         if (seekToastTimer.current !== null) window.clearTimeout(seekToastTimer.current)
-        seekToastTimer.current = window.setTimeout(() => setSeekToast(''), 1400)
+        seekToastTimer.current = window.setTimeout(() => setSeekToast(''), 1800)
       }
       // The complete controls stay as they were. Resume the auto-hide only if they were visible.
       if (showControlsRef.current && playingRef.current) scheduleHide()
@@ -2281,8 +2341,9 @@ export default function VideoPlayerPage() {
                   {skipInd.side === 'right' ? <FastForward size={32} fill="currentColor" /> : <Rewind size={32} fill="currentColor" />}
                 </span>
                 <span className="vp-skip-amount">
-                  {sec >= 0 ? '+' : '\u2212'}{Math.abs(sec)}s
+                  {sec >= 0 ? '+' : '\u2212'}{Math.abs(sec)} seconds
                 </span>
+                <span className="vp-skip-time">{formatClock(skipInd.target, (durationRef.current || 0) >= 3600)}</span>
               </span>
             </div>
           )
@@ -2307,9 +2368,9 @@ export default function VideoPlayerPage() {
         {/* Continuous swipe-seek feedback: seconds moved and destination time */}
         {swipeSeek && (
           <div className="vp-swipe-feedback" data-player-ui aria-live="polite">
-            <div className="vp-swipe-delta">{swipeSeek.delta > 0 ? '+' : ''}{swipeSeek.delta}s</div>
-            <div className="vp-swipe-time">{formatTime(swipeSeek.target)}</div>
-            <div className="vp-swipe-from">from {formatTime(swipeSeek.from)}</div>
+            <div className="vp-swipe-delta">{swipeSeek.delta > 0 ? '+' : '\u2212'}{Math.abs(swipeSeek.delta)} seconds</div>
+            <div className="vp-swipe-time">{formatClock(swipeSeek.target, (durationRef.current || 0) >= 3600)}</div>
+            <div className="vp-swipe-from">from {formatClock(swipeSeek.from, (durationRef.current || 0) >= 3600)}</div>
           </div>
         )}
 
@@ -2353,7 +2414,7 @@ export default function VideoPlayerPage() {
 
         {nextUp && countdown !== null && (
           <div style={{ position: 'absolute', right: 16, bottom: 130, background: 'rgba(10,10,12,.9)', color: '#fff', padding: 14, borderRadius: 12, zIndex: 9, maxWidth: 320, border: '1px solid rgba(255,255,255,.25)' }} data-player-ui onClick={e => e.stopPropagation()}>
-            <div style={{ fontSize: 12, opacity: .75, marginBottom: 2 }}><ListVideo size={13} style={{ verticalAlign: 'middle' }} /> Next episode in {countdown}s</div>
+            <div style={{ fontSize: 12, opacity: .75, marginBottom: 2 }}><ListVideo size={13} style={{ verticalAlign: 'middle' }} /> {nextUp.kind === 'video' ? 'Next video' : 'Next episode'} in {countdown}s</div>
             <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 8 }}>{nextUp.label}</div>
             <div className="row" style={{ gap: 8 }}>
               <button className="btn btn-primary" onClick={() => goToVideo(nextUp.id)}><Play size={14} /> Play now</button>
@@ -2381,7 +2442,10 @@ export default function VideoPlayerPage() {
                   {video.height && video.height >= 720 && (
                     <span className="vp-hd-badge" title={(video.height >= 1080 ? 'Full HD ' : 'HD ') + video.width + '×' + video.height}>{video.height >= 1080 ? 'FHD' : 'HD'}</span>
                   )}
-                  <button type="button" className="vp-icon-btn" onClick={(e) => { e.stopPropagation(); void startCast() }} aria-label="Cast" title="Cast"><Cast size={18} /></button>
+                  <button type="button" className={'vp-icon-btn' + (videoRepeat !== 'off' ? ' active' : '')} onClick={(e) => { e.stopPropagation(); cycleVideoRepeat() }} aria-label={'Repeat mode: ' + repeatLabel} title={repeatLabel + ' · tap to change'}>
+                    <Repeat size={18} />
+                    {videoRepeat !== 'off' && <span className="vp-repeat-badge">{videoRepeat === 'one' ? '1' : 'All'}</span>}
+                  </button>
                   <button type="button" className={'vp-icon-btn' + (activeSub ? ' active' : '')} onClick={(e) => { e.stopPropagation(); openPanel('cc') }} aria-label="Subtitles (CC)" title="Subtitles (CC)"><SubIcon size={18} /></button>
                   <button type="button" className="vp-icon-btn" onClick={(e) => { e.stopPropagation(); setShowSettings(true); bump() }} aria-label="Playback options and information" title="Playback options and information"><MoreVertical size={18} /></button>
                 </div>
@@ -2416,6 +2480,7 @@ export default function VideoPlayerPage() {
               </div>
               {expandedTools && (
                 <div className="vp-tools vp-tools-more" role="toolbar" aria-label="More video settings">
+                  <ToolBtn icon={Cast} label="Cast" onClick={() => { void startCast() }} />
                   <ToolBtn icon={Moon} label="Night Mode" active={nightMode} onClick={() => { setNightMode(n => !n); bump() }} />
                   <ToolBtn icon={Repeat} label="A-B Repeat" active={abA !== null} onClick={() => { cycleAB(); bump() }} />
                   <ToolBtn icon={PictureInPicture2} label="Picture in Picture" active={pipActive} onClick={() => { void togglePip() }} />
@@ -2444,10 +2509,10 @@ export default function VideoPlayerPage() {
                 <div className="vp-timeline">
                   {dragging && dragTime !== null && (
                     <div className="vp-drag-bubble" style={{ left: `clamp(54px, ${timelinePct}%, calc(100% - 54px))` }}>
-                      <strong>{formatTime(dragTime)}</strong>
+                      <strong>{formatClock(dragTime, duration >= 3600)}</strong>
                       {dragStart !== null && (
                         <span>
-                          {dragTime - dragStart >= 0 ? '+' : ''}{Math.round(dragTime - dragStart)}s · {formatTime(dragStart)} → {formatTime(dragTime)}
+                          {dragTime - dragStart >= 0 ? '+' : '\u2212'}{Math.abs(Math.round(dragTime - dragStart))} seconds · {formatClock(dragStart, duration >= 3600)} → {formatClock(dragTime, duration >= 3600)}
                         </span>
                       )}
                     </div>
@@ -2481,13 +2546,19 @@ export default function VideoPlayerPage() {
               </div>
               <div className="vp-main-controls">
                 <button type="button" className="vp-ctrl" onClick={() => { goPrev(); bump() }} aria-label="Previous video" title="Previous video">
-                  <SkipBack size={24} />
+                  <SkipBack size={22} />
+                </button>
+                <button type="button" className="vp-ctrl vp-skip-btn" onClick={() => { seekWithFeedback(-10, 'left'); bump() }} aria-label="Back 10 seconds" title="Back 10 seconds">
+                  <Rewind size={20} /><span>10</span>
                 </button>
                 <button type="button" className="vp-ctrl vp-play" onClick={() => { togglePlay(); bump() }} aria-label={playing ? 'Pause' : 'Play'} title={playing ? 'Pause' : 'Play'}>
                   {playing ? <Pause size={28} fill="#fff" /> : <Play size={28} fill="#fff" />}
                 </button>
+                <button type="button" className="vp-ctrl vp-skip-btn" onClick={() => { seekWithFeedback(10, 'right'); bump() }} aria-label="Forward 10 seconds" title="Forward 10 seconds">
+                  <FastForward size={20} /><span>10</span>
+                </button>
                 <button type="button" className="vp-ctrl" onClick={() => { goNext(); bump() }} aria-label="Next video" title="Next video">
-                  <SkipForward size={24} />
+                  <SkipForward size={22} />
                 </button>
               </div>
             </div>
@@ -2698,7 +2769,7 @@ export default function VideoPlayerPage() {
 
           {castNote && <div style={{ fontSize: 12, color: 'var(--fg-muted)', marginBottom: 8 }}>{castNote}</div>}
           <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
-            Single tap shows or hides the controls. While playing, the controls and the Android status and navigation bars hide together after 4 seconds. While paused, the controls and the system bars stay visible; tap the video or press Play to resume. Tap the timeline to jump there, or drag it for precise seeking (a full-width drag moves through the whole video). Drag left or right on the video to seek up to 15 seconds per gesture. Swipe up or down on the left side for brightness (it starts from the real current brightness) and on the right side for volume. Double-tap the centre to play or pause. Double-tap the left or right side to skip 10 seconds; repeated double taps add up. Tap the video outside an open menu to close the menu. Press and hold the subtitle text and drag it up or down to move it inside the picture. Press and hold for 2x speed; release to restore. Press Home while a video plays to continue in Picture-in-Picture.
+            Single tap shows or hides the controls. While playing, the controls and the Android status and navigation bars hide together after 4 seconds. While paused, the controls and the system bars stay visible; tap the video or press Play to resume. Tap the timeline to jump there, or drag it for precise seeking (a full-width drag moves through the whole video). Drag left or right on the video to seek up to 30 seconds per gesture. Swipe up or down on the left side for brightness (it starts from the real current brightness) and on the right side for volume. Double-tap the centre to play or pause. Double-tap the left or right side to skip 10 seconds; repeated double taps add up. Tap the video outside an open menu to close the menu. Press and hold the subtitle text and drag it up or down to move it inside the picture. Press and hold for 2x speed; release to restore. Press Home while a video plays to continue in Picture-in-Picture.
             {nextEp ? ' When this episode ends, the next episode starts automatically after a short countdown.' : ''}
           </div>
         </div>

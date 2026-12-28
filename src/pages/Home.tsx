@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useStore, DASHBOARD_WIDGETS } from '../store'
 import { useNavigate } from 'react-router-dom'
 import { formatTime, formatDuration } from '../utils/format'
-import { Play, Music2, Video as VideoIcon, Search, Archive, Wifi, Moon, Sparkles, Settings2, ArrowUp, ArrowDown, EyeOff, RotateCcw, ListMusic, X, Plus, Heart, Folder } from 'lucide-react'
+import { Play, Music2, Video as VideoIcon, Search, Archive, Wifi, Moon, Sparkles, Settings2, ArrowUp, ArrowDown, EyeOff, RotateCcw, ListMusic, X, Plus, Heart, Folder, Image as ImageIcon } from 'lucide-react'
 import { videoCategoryOf } from '../utils/videoOrg'
 import { folderShortcuts } from '../utils/folders'
 import Cover from '../components/Cover'
@@ -21,6 +21,7 @@ const WIDGET_LABELS: Record<string, string> = {
 export default function Home() {
   const tracks = useStore(s => s.tracks)
   const videos = useStore(s => s.videos)
+  const photos = useStore(s => s.photos)
   const playlists = useStore(s => s.playlists)
   const savedQueues = useStore(s => s.savedQueues)
   const player = useStore(s => s.player)
@@ -41,8 +42,9 @@ export default function Home() {
     .slice(0, 8)
   const favTracks = tracks.filter(t => t.favorite).slice(0, 8)
   const favVideoCount = videos.filter(v => v.favorite).length
-  const favoriteCount = tracks.filter(t => t.favorite).length + favVideoCount
-  const folders = folderShortcuts(tracks, videos)
+  const favPhotoCount = photos.filter(p => p.favorite).length
+  const favoriteCount = tracks.filter(t => t.favorite).length + favVideoCount + favPhotoCount
+  const folders = folderShortcuts(tracks, videos, photos)
   const videoCounts = { movie: 0, series: 0, short: 0 }
   for (const v of videos) videoCounts[videoCategoryOf(v)]++
   const recentAdded = [...tracks].sort((a, b) => b.addedAt - a.addedAt).slice(0, 8)
@@ -76,8 +78,8 @@ export default function Home() {
       <div key={id} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 12, marginBottom: 24 }}>
         <QuickCard icon={<Music2 />} label="Music" count={tracks.length + (tracks.length === 1 ? ' track' : ' tracks')} onClick={() => navigate('/music')} color="#16a34a" />
         <QuickCard icon={<VideoIcon />} label="Videos" count={videos.length + (videos.length === 1 ? ' video' : ' videos')} onClick={() => navigate('/videos')} color="#0d9488" />
+        <QuickCard icon={<ImageIcon />} label="Photos" count={photos.length + (photos.length === 1 ? ' photo' : ' photos')} onClick={() => navigate('/photos')} color="#0e7490" />
         <QuickCard icon={<Heart />} label="Favourites" count={favoriteCount === 0 ? 'No favourites yet' : `${favoriteCount} ${favoriteCount === 1 ? 'favourite' : 'favourites'}`} onClick={() => navigate('/favourites')} color="#15803d" />
-        <QuickCard icon={<ListMusic />} label="Playlists" count={playlists.length === 0 ? 'No playlists yet' : `${playlists.length} ${playlists.length === 1 ? 'playlist' : 'playlists'}`} onClick={() => navigate('/playlists')} color="#0f766e" />
       </div>
     )
     if (id === 'recent') return (

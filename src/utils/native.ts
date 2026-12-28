@@ -3,6 +3,8 @@
 // its browser folder/file access and the Status page shows the native items as "Requires native".
 // The JS interface is documented in NATIVE_BRIDGE.md.
 
+export type MediaScanKind = 'audio' | 'video' | 'photo' | 'all'
+
 export interface NativeMediaItem {
   id: string
   name: string
@@ -48,20 +50,20 @@ export interface NativeScanResult {
 export interface PlayoraNativeBridge {
   isNative?: boolean
   platform?: 'android' | 'ios'
-  /** Android: request READ_MEDIA_AUDIO / READ_MEDIA_VIDEO (or storage) at the moment it is needed. */
-  requestMediaPermission?: (kind: 'audio' | 'video' | 'all') => Promise<boolean> | boolean
+  /** Android: request READ_MEDIA_AUDIO / READ_MEDIA_VIDEO / READ_MEDIA_IMAGES (or storage) when needed. */
+  requestMediaPermission?: (kind: MediaScanKind) => Promise<boolean> | boolean
   /** Android: current permission status without showing a dialog. */
-  hasMediaPermission?: (kind: 'audio' | 'video' | 'all') => Promise<boolean> | boolean
+  hasMediaPermission?: (kind: MediaScanKind) => Promise<boolean> | boolean
   /** Android: open the permission dialog and return at once; the answer comes to window.__playoraPermissionResult. */
-  launchMediaPermission?: (kind: 'audio' | 'video' | 'all') => void
+  launchMediaPermission?: (kind: MediaScanKind) => void
   /** Android: run a MediaStore scan on a background thread; the JSON answer comes to window.__playoraScanResult. */
-  startScanMediaStore?: (kind: 'audio' | 'video', requestId: string) => void
+  startScanMediaStore?: (kind: 'audio' | 'video' | 'photo', requestId: string) => void
   /** Android: build a thumbnail on a background thread; the data URL comes to window.__playoraThumbResult. */
   startMediaThumbnail?: (uri: string, requestId: string) => void
-  /** Android: query MediaStore for audio or video files. Returns a JSON string or an array. */
-  queryMediaStore?: (kind: 'audio' | 'video') => Promise<string | NativeMediaItem[]> | string | NativeMediaItem[]
+  /** Android: query MediaStore for audio, video or photo files. Returns a JSON string or an array. */
+  queryMediaStore?: (kind: 'audio' | 'video' | 'photo') => Promise<string | NativeMediaItem[]> | string | NativeMediaItem[]
   /** Android: scan MediaStore and return { items, error, diagnostics } as JSON. */
-  scanMediaStore?: (kind: 'audio' | 'video') => Promise<string> | string
+  scanMediaStore?: (kind: 'audio' | 'video' | 'photo') => Promise<string> | string
   /** Android: permission, volume and server diagnostics as JSON. */
   getMediaDiagnostics?: () => Promise<string> | string
   /** Android: real thumbnail (data URL) for a content URI. */
@@ -205,7 +207,7 @@ function ensureNativeCallbacks() {
  * present (dialog answer arrives through window.__playoraPermissionResult), with a polling
  * fallback and a timeout so no caller can hang.
  */
-export async function nativeRequestPermission(kind: 'audio' | 'video' | 'all' = 'all'): Promise<boolean> {
+export async function nativeRequestPermission(kind: MediaScanKind = 'all'): Promise<boolean> {
   const n = getNative()
   if (!n) return false
   if (typeof n.hasMediaPermission === 'function' && typeof n.launchMediaPermission === 'function') {
@@ -244,7 +246,7 @@ export async function nativeRequestPermission(kind: 'audio' | 'video' | 'all' = 
   return ok === true
 }
 
-export const nativeQueryMediaStore = async (kind: 'audio' | 'video') => parseList(await call<string | NativeMediaItem[]>('queryMediaStore', kind))
+export const nativeQueryMediaStore = async (kind: 'audio' | 'video' | 'photo') => parseList(await call<string | NativeMediaItem[]>('queryMediaStore', kind))
 
 export const nativeOpenSettings = () => call<void>('openAppSettings')
 
@@ -299,7 +301,7 @@ function parseScanResult(raw: string | null): NativeScanResult | null {
 }
 
 /** Fresh MediaStore scan. Runs on a native background thread when the new bridge exists. */
-export async function nativeScanMedia(kind: 'audio' | 'video'): Promise<NativeScanResult> {
+export async function nativeScanMedia(kind: 'audio' | 'video' | 'photo'): Promise<NativeScanResult> {
   const n = getNative()
   if (n && typeof n.startScanMediaStore === 'function') {
     ensureNativeCallbacks()

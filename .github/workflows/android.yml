@@ -53,16 +53,21 @@ jobs:
         shell: bash
         run: set -o pipefail; ./gradlew assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
 
-      - name: Name the APK PLAYORA.apk
+      - name: Name the APK with the real app version (PLAYORA-v<version>.apk)
         shell: bash
         run: |
           set -euo pipefail
+          VERSION="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]+"([^"]+)".*/\1/p' android/app/build.gradle | head -1)"
+          test -n "$VERSION"
+          NAME="PLAYORA-v${VERSION}.apk"
+          echo "APK_NAME=$NAME" >> "$GITHUB_ENV"
           DIR=android/app/build/outputs/apk/release
-          if [ ! -f "$DIR/PLAYORA.apk" ]; then
+          if [ ! -f "$DIR/$NAME" ]; then
             SRC="$(ls "$DIR"/*.apk | head -1)"
-            cp "$SRC" "$DIR/PLAYORA.apk"
+            cp "$SRC" "$DIR/$NAME"
             rm -f "$SRC"
           fi
+          find "$DIR" -maxdepth 1 -name '*.apk' ! -name "$NAME" -delete
           ls -la "$DIR"
 
       - name: Verify APK package, version and signing key
@@ -74,7 +79,7 @@ jobs:
           set -euo pipefail
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           BT="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
-          APK="android/app/build/outputs/apk/release/PLAYORA.apk"
+          APK="android/app/build/outputs/apk/release/${APK_NAME}"
           NEW="$("$BT/aapt" dump badging "$APK" | grep -m1 '^package:')"
           echo "New APK: $NEW" | tee -a "$GITHUB_STEP_SUMMARY"
           "$BT/apksigner" verify --print-certs "$APK" > /tmp/new-signing.txt
@@ -118,6 +123,8 @@ jobs:
           gh release delete-asset android-debug app-release.apk -y || true
           gh release delete-asset android-debug report.txt -y || true
           gh release delete-asset android-debug debug.keystore.b64 -y || true
+          # Remove older unversioned APKs so the release lists only the current versioned file.
+          gh release view android-debug --json assets -q '.assets[].name' | grep -E '^PLAYORA(-v[0-9.]+)?\.apk$' | grep -vxF "$APK_NAME" | while read -r old; do gh release delete-asset android-debug "$old" -y || true; done
 
       - name: Report failure
         if: failure()
@@ -142,7 +149,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: playora-release-apk
-          path: android/app/build/outputs/apk/release/PLAYORA.apk
+          path: android/app/build/outputs/apk/release/${{ env.APK_NAME }}
 
       - name: Publish APK to GitHub Release
         if: success()
@@ -151,7 +158,7 @@ jobs:
           tag_name: android-debug
           name: PLAYORA Android APK
           body: |
-            Download `PLAYORA.apk` and tap Install. It updates the installed PLAYORA app in place and keeps your data.
-          files: android/app/build/outputs/apk/release/PLAYORA.apk
+            Download the versioned APK (`PLAYORA-v<version>.apk`) and tap Install. It updates the installed PLAYORA app in place and keeps your data.
+          files: android/app/build/outputs/apk/release/${{ env.APK_NAME }}
           make_latest: true
           prerelease: false

@@ -81,7 +81,27 @@ export default function Videos() {
     const v = searchParams.get('view')
     return VIEWS.some(x => x.id === v) ? (v as View) : 'all'
   })
-  const [drill, setDrill] = useState<string | null>(null)
+  const initialDrill = (() => {
+    const v = searchParams.get('view')
+    if (v === 'series') return searchParams.get('series')
+    if (v === 'folders') return searchParams.get('folder')
+    if (v === 'collections') return searchParams.get('collection')
+    return null
+  })()
+  const [drill, setDrillState] = useState<string | null>(initialDrill)
+  // The open series/folder/collection lives in the URL, so Back from the player returns
+  // to the same season/episode list and never to the series overview.
+  const setDrill = (next: string | null) => {
+    setDrillState(next)
+    const p = new URLSearchParams(searchParams)
+    p.delete('series'); p.delete('folder'); p.delete('collection')
+    if (next) {
+      if (view === 'series') p.set('series', next)
+      else if (view === 'folders') p.set('folder', next)
+      else if (view === 'collections') p.set('collection', next)
+    }
+    setSearchParams(p, { replace: true })
+  }
   const [formatF, setFormatF] = useState('')
   const [statusF, setStatusF] = useState<'all' | 'unwatched' | 'watched' | 'progress'>('all')
   const [sort, setSort] = useState<'name' | 'date' | 'duration' | 'size'>('name')
@@ -127,7 +147,7 @@ export default function Videos() {
   // Keep the view in the URL so Home shortcuts and back navigation open the right category.
   const setView = (next: View) => {
     setViewState(next)
-    setDrill(null)
+    setDrillState(null)
     if (next === 'all') setSearchParams({}, { replace: true })
     else setSearchParams({ view: next }, { replace: true })
   }
@@ -135,8 +155,30 @@ export default function Videos() {
     const v = searchParams.get('view')
     const next: View = VIEWS.some(x => x.id === v) ? (v as View) : 'all'
     setViewState(prev => (prev === next ? prev : next))
-    setDrill(null)
+    const d = next === 'series' ? searchParams.get('series')
+      : next === 'folders' ? searchParams.get('folder')
+        : next === 'collections' ? searchParams.get('collection') : null
+    setDrillState(d)
   }, [searchParams])
+
+  // Returning from the video player: restore the exact scroll position in the episode list.
+  useEffect(() => {
+    let raw: string | null = null
+    try { raw = sessionStorage.getItem('playora-video-return') } catch { /* ignore */ }
+    if (!raw) return
+    try {
+      const ctx = JSON.parse(raw) as { path?: string; scroll?: number; ts?: number }
+      const here = window.location.pathname + window.location.search
+      if (!ctx || ctx.ts === undefined || Date.now() - ctx.ts > 20 * 60 * 1000 || ctx.path !== here) return
+      const scroll = Number(ctx.scroll) || 0
+      const timer = window.setTimeout(() => {
+        const sc = document.querySelector('.content') as HTMLElement | null
+        if (sc) sc.scrollTop = scroll
+        try { sessionStorage.removeItem('playora-video-return') } catch { /* ignore */ }
+      }, 140)
+      return () => window.clearTimeout(timer)
+    } catch { /* ignore */ }
+  }, [drill, view])
 
   const inWatchlist = (id: string) => watchlist.some(w => w.videoId === id)
 
@@ -200,8 +242,17 @@ export default function Videos() {
     if (files?.length) addSessionRoot(files, { name: 'Selected files' })
   }
 
-  const openVideo = (v: VideoItem, _queue?: VideoItem[]) => {
-    playVideo(v.id)
+  const openVideo = (v: VideoItem, queue?: VideoItem[]) => {
+    // Remember the list position so Back from the player restores the same place.
+    try {
+      const sc = document.querySelector('.content') as HTMLElement | null
+      sessionStorage.setItem('playora-video-return', JSON.stringify({
+        path: window.location.pathname + window.location.search,
+        scroll: sc ? sc.scrollTop : 0,
+        ts: Date.now(),
+      }))
+    } catch { /* ignore */ }
+    playVideo(v.id, queue ? queue.map(x => x.id) : undefined)
     navigate('/video/' + v.id)
   }
 
@@ -222,8 +273,9 @@ export default function Videos() {
     folders: 'No folders yet. Add videos or connect a device folder in Settings → Device storage & files.',
   }
 
-  // ---- multi-selection: press and hold a video, then tap more videos ----
-  const canSelect = !showGroups && !(view === 'series' && drill) && !(view === 'collections' && drill)
+  // ---- multi-selection: press and hold a video or an episode, then tap more items ----
+  // Works in every video list, including inside a series (its season episode lists).
+  const canSelect = !showGroups && !(view === 'collections' && drill) && !(view === 'folders' && drill)
   const selectedVideos = useMemo(() => videos.filter(v => selectedIds.has(v.id)), [videos, selectedIds])
   const cancelSelHold = () => {
     if (selHoldTimer.current !== null) { window.clearTimeout(selHoldTimer.current); selHoldTimer.current = null }
@@ -383,9 +435,11 @@ export default function Videos() {
 
       {toast && <div className="card" style={{ padding: 10, marginBottom: 12, fontSize: 13, color: 'var(--accent)' }} role="status">{toast}</div>}
 
-      <BulkActionBar show={selectMode && canSelect} count={selectedVideos.length} total={filtered.length} onSelectAll={selectAll} onCancel={cancelSelection}>
+      <BulkActionBar show={selectMode && canSelect} count={selectedVideos.length} total={filtered.length} onSelectAll={selectAll} onCancel={cancelSelection}
+        more={(
+          <button type="button" role="menuitem" className="btn btn-ghost bulk-btn" style={{ justifyContent: 'flex-start', width: '100%' }} onClick={() => setPlOpen(true)}><ListPlus size={14} /> Add to playlist</button>
+        )}>
         <button type="button" className="btn btn-ghost bulk-btn" onClick={() => void shareSelected()} disabled={bulkBusy}>{bulkBusy ? <Loader2 size={14} /> : <Share2 size={14} />} Share</button>
-        <button type="button" className="btn btn-ghost bulk-btn" onClick={() => setPlOpen(true)}><ListPlus size={14} /> Add to playlist</button>
         <button type="button" className="btn btn-ghost bulk-btn" onClick={toggleFavSelected}><Heart size={14} fill={selectedAllFav ? 'currentColor' : 'none'} /> {selectedAllFav ? 'Remove from favourites' : 'Add to favourites'}</button>
         <button type="button" className="btn btn-ghost bulk-btn" style={{ color: 'var(--danger)' }} onClick={() => setDelOpen(true)}><Trash2 size={14} /> Delete</button>
       </BulkActionBar>
@@ -556,29 +610,41 @@ export default function Videos() {
         })()
       ) : view === 'series' && drill && activeSeries ? (
         <div>
-          <div style={{ fontSize: 11.5, color: 'var(--fg-muted)', marginBottom: 10 }}>Press and hold an episode for actions: Share, Add to Playlist, Add to Favourites, Convert to MP3, Rename, Properties and Delete.</div>
+          <div style={{ fontSize: 11.5, color: 'var(--fg-muted)', marginBottom: 10 }}>Press and hold an episode to select it, then tap more episodes. Use Select All or Select season, then Share, Add to Favourites, Delete or More (Add to playlist). Each episode card also has its own three-dot menu: Convert to MP3, Rename, Properties and Delete.</div>
           {activeSeries.seasons.map(s => (
             <div key={s.season} style={{ marginBottom: 18 }}>
-              <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+              <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8, flexWrap: 'wrap', gap: 6 }}>
                 <div style={{ fontWeight: 700, fontSize: 14 }}>Season {s.season}</div>
-                <span style={{ fontSize: 11, color: 'var(--fg-muted)' }}>{s.videos.length} episode{s.videos.length === 1 ? '' : 's'}</span>
+                <div className="row" style={{ gap: 8, marginLeft: 'auto' }}>
+                  {selectMode && canSelect && (
+                    <button type="button" className="btn btn-ghost" style={{ padding: '4px 9px', fontSize: 11.5 }} onClick={() => setSelectedIds(prev => { const n = new Set(prev); s.videos.forEach(x => n.add(x.id)); return n })}>Select season</button>
+                  )}
+                  <span style={{ fontSize: 11, color: 'var(--fg-muted)' }}>{s.videos.length} episode{s.videos.length === 1 ? '' : 's'}</span>
+                </div>
               </div>
               <div className={layout === 'grid' ? 'grid' : ''}>
               {s.videos.map(v => {
                 const next = nextEpisode(videos, v)
                 const info = seriesInfoOf(v)
                 const epTitle = (info ? `S${String(info.season).padStart(2, '0')}E${String(info.episode).padStart(2, '0')}` : '') + (info?.episodeTitle ? ' · ' + info.episodeTitle : (!info ? episodeLabel(v) : ''))
-                const open = () => { if (holdFired.current) { holdFired.current = false; cancelHold(); return } openVideo(v, s.videos) }
-                const down = (e: React.PointerEvent) => { if ((e.target as HTMLElement).closest?.('button')) return; if (e.pointerType === 'mouse' && e.button !== 0) return; startHold(() => setEpMenu(v)) }
-                const ctx = (e: React.MouseEvent) => { e.preventDefault(); cancelHold(); setEpMenu(v) }
+                const open = () => {
+                  if (selHoldFired.current) { selHoldFired.current = false; cancelSelHold(); return }
+                  if (selectMode) { toggleSelected(v.id); return }
+                  openVideo(v, activeSeries.videos)
+                }
+                // Press and hold an episode to start selecting episodes (tap more to add them).
+                const down = (e: React.PointerEvent) => { if ((e.target as HTMLElement).closest?.('button')) return; startSelHold(e, v.id) }
+                const ctx = (e: React.MouseEvent) => { e.preventDefault(); cancelSelHold(); enterSelect(v.id) }
+                const selCls = (selectMode ? ' selecting' : '') + (selectedIds.has(v.id) ? ' selected' : '')
                 if (layout === 'grid') {
                   return (
-                    <div key={v.id} className="card media-card"
-                      onClick={open} onPointerDown={down} onPointerUp={cancelHold} onPointerLeave={cancelHold} onPointerCancel={cancelHold} onPointerMove={cancelHold}
-                      onContextMenu={ctx} style={{ cursor: 'pointer' }} title="Tap to play. Press and hold for actions.">
+                    <div key={v.id} className={'card media-card' + selCls}
+                      onClick={open} onPointerDown={down} onPointerUp={cancelSelHold} onPointerLeave={cancelSelHold} onPointerCancel={cancelSelHold} onPointerMove={cancelSelHold}
+                      onContextMenu={ctx} style={{ cursor: 'pointer' }} title="Tap to play. Press and hold to select.">
                       <div className="media-thumb vp-card-thumb" style={{ aspectRatio: '16/9', position: 'relative' }}>
                         <VideoThumb video={v} size={26} />
                         <div className="play-overlay"><Play size={28} color="white" /></div>
+                        {(selectMode || selectedIds.has(v.id)) && <SelectionCheck selected={selectedIds.has(v.id)} />}
                         {v.duration > 0 && (
                           <span style={{ position: 'absolute', right: 6, bottom: 8, background: 'rgba(0,0,0,.78)', color: '#fff', fontSize: 11, padding: '1px 6px', borderRadius: 6 }}>{formatDuration(v.duration)}</span>
                         )}
@@ -604,10 +670,11 @@ export default function Videos() {
                   )
                 }
                 return (
-                  <div key={v.id} className="list-row"
-                    onClick={open} onPointerDown={down} onPointerUp={cancelHold} onPointerLeave={cancelHold} onPointerCancel={cancelHold} onPointerMove={cancelHold}
+                  <div key={v.id} className={'list-row' + selCls}
+                    onClick={open} onPointerDown={down} onPointerUp={cancelSelHold} onPointerLeave={cancelSelHold} onPointerCancel={cancelSelHold} onPointerMove={cancelSelHold}
                     onContextMenu={ctx}
-                    style={{ cursor: 'pointer', borderColor: v.watched ? 'transparent' : undefined, touchAction: 'pan-y' }} title="Tap to play. Press and hold for actions.">
+                    style={{ cursor: 'pointer', borderColor: v.watched ? 'transparent' : undefined, touchAction: 'pan-y' }} title="Tap to play. Press and hold to select.">
+                    {(selectMode || selectedIds.has(v.id)) && <SelectionCheck selected={selectedIds.has(v.id)} />}
                     <div className="thumb" style={{ width: 88, height: 50, position: 'relative', flexShrink: 0 }}>
                       <VideoThumb video={v} size={18} />
                       <span style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', background: 'rgba(0,0,0,.28)', color: '#fff' }}><Play size={16} /></span>

@@ -769,3 +769,58 @@ img, video, canvas { max-width: 100%; }
 .vp-ctrl { width: clamp(36px, 11vw, 42px); height: clamp(36px, 11vw, 42px); }
 .vp-seek-toast, .vp-resume-note { bottom: clamp(96px, 22vh, 128px); }
 .vp-sub-current-name { white-space: normal; overflow-wrap: anywhere; }
+
+/* ---------- PLAYORA 5.5: bulk action bar, photos, seek indicators, scroll performance ---------- */
+.bulk-bar {
+  position: sticky; top: 0; z-index: 70;
+  background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 8px 10px; margin-bottom: 12px; box-shadow: 0 8px 22px rgba(0,0,0,.38);
+}
+.bulk-bar-actions { flex-wrap: wrap; gap: 6px; }
+.bulk-btn { white-space: nowrap; }
+.bulk-more-wrap { position: relative; display: inline-flex; }
+.bulk-more-menu {
+  position: absolute; right: 0; top: calc(100% + 4px); z-index: 80; min-width: 190px;
+  background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px; padding: 5px;
+  box-shadow: 0 12px 30px rgba(0,0,0,.5); display: flex; flex-direction: column; gap: 2px;
+}
+.content { scroll-padding-top: 100px; }
+/* Large libraries: off-screen cards skip layout and paint until they scroll near the screen. */
+.media-card, .list-row, .photo-card { content-visibility: auto; contain-intrinsic-size: 240px 220px; }
+.photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(120px, 30vw), 1fr)); gap: 6px; }
+.photo-card { position: relative; display: block; padding: 0; border: 0; background: var(--bg-elev); border-radius: 8px; overflow: hidden; aspect-ratio: 1 / 1; cursor: pointer; }
+.photo-thumb, .photo-thumb-fallback { width: 100%; height: 100%; display: grid; place-items: center; background: var(--bg-hover); }
+.photo-thumb img, .photo-thumb-fallback img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.photo-fav { position: absolute; right: 5px; bottom: 5px; background: rgba(0,0,0,.6); color: #f87171; border-radius: 50%; width: 20px; height: 20px; display: grid; place-items: center; }
+.photo-viewer { position: fixed; inset: 0; z-index: 200; background: #000; color: #fff; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+.photo-viewer-top { display: flex; align-items: center; gap: 8px; padding: 8px 10px; flex-wrap: wrap; }
+.photo-viewer-top .btn-ghost { color: #fff; }
+.photo-viewer-title { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 12px; }
+.photo-viewer-title strong { font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.photo-viewer-title span { opacity: .7; font-size: 11px; }
+.photo-viewer-actions { display: flex; gap: 4px; margin-left: auto; }
+.photo-viewer-stage { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; touch-action: none; user-select: none; }
+.photo-viewer-stage img { max-width: 100%; max-height: 100%; object-fit: contain; transition: transform .12s ease-out; user-select: none; -webkit-user-drag: none; }
+.photo-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 40px; height: 56px; display: grid; place-items: center; background: rgba(0,0,0,.45); color: #fff; border-radius: 10px; }
+.photo-nav.prev { left: 6px; }
+.photo-nav.next { right: 6px; }
+.photo-viewer-bottom { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 10px; }
+.photo-zoom-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: center; }
+.photo-zoom-controls .btn { color: #fff; }
+.photo-zoom-value { min-width: 46px; text-align: center; font-size: 12px; }
+.photo-viewer-hint { font-size: 11px; opacity: .65; text-align: center; }
+@media (max-width: 480px) { .photo-viewer-hint { display: none; } }
+.vp-skip-time { display: block; font-size: 17px; font-weight: 800; color: #fff; line-height: 1.15; }
+.vp-skip-amount { font-size: 13px; }
+.vp-repeat-badge { position: absolute; top: -3px; right: -4px; background: var(--accent); color: var(--accent-ink, #04130a); font-size: 9px; font-weight: 800; padding: 1px 4px; border-radius: 999px; line-height: 1.2; }
+.vp-icon-btn { position: relative; }
+.vp-main-controls { gap: clamp(4px, 2.2vw, 16px); }
+.vp-skip-btn { position: relative; }
+.vp-skip-btn span { position: absolute; bottom: 2px; left: 50%; transform: translateX(-50%); font-size: 8.5px; font-weight: 800; color: #fff; pointer-events: none; }
+@media (max-width: 360px) {
+  .vp-ctrl { width: clamp(32px, 9.6vw, 38px); height: clamp(32px, 9.6vw, 38px); }
+  .vp-main-controls { gap: 4px; }
+}
+/* Photo viewer sits under dialogs, so confirm dialogs are always on top. */
+.photo-viewer { z-index: 100; }
+.fa-modal-backdrop, .modal-backdrop { z-index: 150; }

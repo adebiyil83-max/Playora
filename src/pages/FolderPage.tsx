@@ -1,6 +1,6 @@
 import { useNavigate, useParams } from 'react-router-dom'
 import { useStore } from '../store'
-import { ArrowLeft, Film, Folder, Music2, Play, Video as VideoIcon } from 'lucide-react'
+import { ArrowLeft, Film, Folder, Image as ImageIcon, Music2, Play, Video as VideoIcon } from 'lucide-react'
 import Cover from '../components/Cover'
 import { formatTime, formatDuration } from '../utils/format'
 import { FOLDER_LABELS, folderMedia, isFolderKey } from '../utils/folders'
@@ -10,13 +10,14 @@ export default function FolderPage() {
   const navigate = useNavigate()
   const tracksAll = useStore(s => s.tracks)
   const videosAll = useStore(s => s.videos)
+  const photosAll = useStore(s => s.photos)
   const playTrack = useStore(s => s.playTrack)
   const playVideo = useStore(s => s.playVideo)
 
   const valid = isFolderKey(key)
   const label = valid ? FOLDER_LABELS[key] : 'Folder'
-  const media = valid ? folderMedia(key, tracksAll, videosAll) : { tracks: [], videos: [] }
-  const total = media.tracks.length + media.videos.length
+  const media = valid ? folderMedia(key, tracksAll, videosAll, photosAll) : { tracks: [], videos: [], photos: [] }
+  const total = media.tracks.length + media.videos.length + media.photos.length
 
   return (
     <div className="fade-in">
@@ -41,10 +42,25 @@ export default function FolderPage() {
         <div className="empty">
           <Folder size={34} style={{ color: 'var(--accent)', marginBottom: 8 }} />
           <h3>No media in {label}</h3>
-          <p>PLAYORA found no music or videos it can access in this folder. Check that storage permission is allowed, or refresh the media library in Settings.</p>
+          <p>PLAYORA found no music, videos or photos it can access in this folder. Check that storage permission is allowed, or refresh the media library in Settings.</p>
         </div>
       ) : (
         <>
+          {media.photos.length > 0 && (
+            <div className="section">
+              <div className="section-header">
+                <div className="section-title" style={{ fontSize: 16 }}><ImageIcon size={16} style={{ verticalAlign: 'middle' }} /> Photos</div>
+                <span style={{ fontSize: 12, color: 'var(--fg-muted)' }}>{media.photos.length}</span>
+              </div>
+              <div className="photo-grid">
+                {media.photos.map(p => (
+                  <button key={p.id} type="button" className="photo-card" onClick={() => navigate('/photos')} aria-label={'Open photo ' + p.name}>
+                    <div className="photo-thumb"><img src={p.url} alt={p.name} loading="lazy" decoding="async" draggable={false} /></div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {media.videos.length > 0 && (
             <div className="section">
               <div className="section-header">

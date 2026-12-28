@@ -6,6 +6,7 @@ import PlayerBar from './components/PlayerBar'
 import Home from './pages/Home'
 import Music from './pages/Music'
 import Videos from './pages/Videos'
+import Photos from './pages/Photos'
 import Playlists from './pages/Playlists'
 import Settings from './pages/Settings'
 import AudioPlayerFull, { type PlayerTab } from './components/AudioPlayerFull'
@@ -94,6 +95,17 @@ export default function App() {
     if (hasNative('setImmersive')) { try { nativeSetImmersive(false) } catch { /* ignore */ } }
     if (hasNative('setVideoEdgeToEdge')) { try { nativeSetVideoEdgeToEdge(false) } catch { /* ignore */ } }
     if (hasNative('setOrientation')) { try { nativeSetOrientation('default') } catch { /* ignore */ } }
+    // Leaving the player: clear the video-only insets so the normal page layout has no extra padding
+    // or empty strip at the screen edge, then ask the page to measure the window again.
+    const root = document.documentElement
+    root.style.setProperty('--vp-inset-top', '0px')
+    root.style.setProperty('--vp-inset-bottom', '0px')
+    root.style.setProperty('--vp-inset-left', '0px')
+    root.style.setProperty('--vp-inset-right', '0px')
+    root.classList.remove('in-video-player')
+    const t1 = window.setTimeout(() => { try { window.dispatchEvent(new Event('resize')) } catch { /* ignore */ } }, 60)
+    const t2 = window.setTimeout(() => { try { window.dispatchEvent(new Event('resize')) } catch { /* ignore */ } }, 320)
+    return () => { window.clearTimeout(t1); window.clearTimeout(t2) }
   }, [location.pathname])
 
   // Show cached movie thumbnails immediately at start, in small background chunks.
@@ -204,6 +216,7 @@ export default function App() {
                 <Route path="/" element={<Home />} />
                 <Route path="/music" element={<Music />} />
                 <Route path="/videos" element={<Videos />} />
+                <Route path="/photos" element={<Photos />} />
                 <Route path="/playlists" element={<Playlists />} />
                 <Route path="/favourites" element={<Favourites />} />
                 <Route path="/folders/:key" element={<FolderPage />} />

@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { persist, createJSONStorage } from 'zustand/middleware'
 import type {
-  Track, VideoItem, Playlist, AppSettings, PlayerState, Collection, WatchlistItem, DeviceRoot, SavedQueue,
+  Track, VideoItem, PhotoItem, Playlist, AppSettings, PlayerState, Collection, WatchlistItem, DeviceRoot, SavedQueue,
   PlaybackProfile, VideoBookmark, NetworkServer, SmartCollection, SmartRule, ListeningMode, PlaybackSchedule,
   RecordingProject, TransferRecord, SkipEvent, PlaylistSuggestion,
 } from './types'
@@ -47,6 +47,7 @@ const defaultSettings: AppSettings = {
   monoAudio: false,
   resumePlayback: true,
   autoNextEpisode: true,
+  videoRepeat: 'off',
   visualizerStyle: 'bars',
   playerBackground: 'aurora',
   dashboardWidgets: [...DASHBOARD_WIDGETS],
@@ -107,6 +108,8 @@ const defaultPlayer: PlayerState = {
 interface AppState {
   tracks: Track[]
   videos: VideoItem[]
+  photos: PhotoItem[]
+  videoQueue: string[]
   playlists: Playlist[]
   collections: Collection[]
   watchlist: WatchlistItem[]
@@ -138,6 +141,10 @@ interface AppState {
   updateVideo: (id: string, patch: Partial<VideoItem>) => void
   toggleFavoriteVideo: (id: string) => void
   toggleVideoWatched: (id: string) => void
+
+  addPhotos: (p: PhotoItem[]) => void
+  removePhoto: (id: string) => void
+  toggleFavoritePhoto: (id: string) => void
 
   createPlaylist: (name: string) => string
   deletePlaylist: (id: string) => void
@@ -225,7 +232,7 @@ interface AppState {
   toggleShuffle: () => void
   cycleRepeat: () => void
 
-  playVideo: (id: string) => void
+  playVideo: (id: string, queue?: string[]) => void
   setVideoPosition: (n: number) => void
   clearVideo: () => void
 }
@@ -235,12 +242,34 @@ interface PlayEvent { id: string; kind: 'audio' | 'video'; ts: number }
 const uid = () => Math.random().toString(36).slice(2) + Date.now().toString(36)
 
 // Storage that never throws (for example when the browser storage quota is full).
+// Writes are batched: playback position saves, scans and bulk edits can update the state many
+// times each second. Without batching, every update serialised the whole library to JSON on the
+// main thread and made the interface lag. The latest state is written at most every 500 ms and
+// flushed before the app is closed or sent to the background.
+let pendingSave: { name: string; value: string } | null = null
+let saveTimer: number | null = null
+function flushSave() {
+  if (saveTimer !== null) { try { clearTimeout(saveTimer) } catch { /* ignore */ } saveTimer = null }
+  const p = pendingSave
+  pendingSave = null
+  if (!p) return
+  try { localStorage.setItem(p.name, p.value) } catch (e) { console.warn('PLAYORA: could not save library', e) }
+}
+if (typeof window !== 'undefined') {
+  try {
+    window.addEventListener('pagehide', flushSave)
+    window.addEventListener('beforeunload', flushSave)
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave() })
+  } catch { /* ignore */ }
+}
 const safeStorage = {
   getItem: (name: string) => { try { return localStorage.getItem(name) } catch { return null } },
   setItem: (name: string, value: string) => {
-    try { localStorage.setItem(name, value) } catch (e) { console.warn('PLAYORA: could not save library', e) }
+    pendingSave = { name, value }
+    if (saveTimer !== null) return
+    saveTimer = window.setTimeout(flushSave, 500)
   },
-  removeItem: (name: string) => { try { localStorage.removeItem(name) } catch { /* ignore */ } },
+  removeItem: (name: string) => { pendingSave = null; try { localStorage.removeItem(name) } catch { /* ignore */ } },
 }
 
 function snapshotModeSettings(s: AppSettings): Partial<AppSettings> {
@@ -254,6 +283,8 @@ export const useStore = create<AppState>()(
     (set, get) => ({
       tracks: [],
       videos: [],
+      photos: [],
+      videoQueue: [],
       playlists: [],
       collections: [],
       watchlist: [],
@@ -316,6 +347,18 @@ export const useStore = create<AppState>()(
       })),
       toggleVideoWatched: (id) => set((s) => ({
         videos: s.videos.map(v => v.id === id ? { ...v, watched: !v.watched, ...(v.watched ? {} : { position: 0 }) } : v),
+      })),
+
+      addPhotos: (p) => set((s) => {
+        const existing = new Set(s.photos.map(x => x.url))
+        const fileIds = new Set(s.photos.map(x => x.fileId).filter(Boolean) as string[])
+        const uris = new Set(s.photos.map(x => x.uri).filter(Boolean) as string[])
+        const novel = p.filter(x => !existing.has(x.url) && !(x.fileId && fileIds.has(x.fileId)) && !(x.uri && uris.has(x.uri)))
+        return { photos: [...s.photos, ...novel] }
+      }),
+      removePhoto: (id) => set((s) => ({ photos: s.photos.filter(p => p.id !== id) })),
+      toggleFavoritePhoto: (id) => set((s) => ({
+        photos: s.photos.map(p => p.id === id ? { ...p, favorite: !p.favorite } : p),
       })),
 
       createPlaylist: (name) => {
@@ -661,8 +704,13 @@ export const useStore = create<AppState>()(
         return { player: { ...s.player, repeat: next } }
       }),
 
-      playVideo: (id) => {
-        set({ currentVideoId: id, videoPosition: 0 })
+      playVideo: (id, queue) => {
+        const prevQueue = get().videoQueue || []
+        let nextQueue: string[]
+        if (queue && queue.length) nextQueue = [id, ...queue.filter(x => x !== id)]
+        else if (prevQueue.includes(id)) nextQueue = prevQueue
+        else nextQueue = [id]
+        set({ currentVideoId: id, videoPosition: 0, videoQueue: nextQueue })
         get().recordPlay(id, 'video')
         const v = get().videos.find(x => x.id === id)
         if (v) get().updateVideo(id, { lastWatchedAt: Date.now() })
@@ -678,13 +726,14 @@ export const useStore = create<AppState>()(
         tracks: s.tracks,
         // Device video thumbnails can be large. Keep them in memory only; they are rebuilt on the next scan.
         videos: s.videos.map(v => (v.source === 'device' && v.thumbnail && v.thumbnail.startsWith('data:') ? { ...v, thumbnail: null } : v)),
+        photos: s.photos.filter(p => p.source !== 'picked'),
         playlists: s.playlists,
         collections: s.collections, watchlist: s.watchlist, playHistory: s.playHistory,
         deviceRoots: s.deviceRoots, savedQueues: s.savedQueues, playbackProfiles: s.playbackProfiles,
         videoBookmarks: s.videoBookmarks, networkServers: s.networkServers,
         smartCollections: s.smartCollections, listeningModes: s.listeningModes, schedules: s.schedules,
         recordingProjects: s.recordingProjects, transferHistory: s.transferHistory, skipHistory: s.skipHistory,
-        settings: s.settings, player: s.player,
+        settings: s.settings, player: s.player, videoQueue: s.videoQueue,
       }),
       merge: (persisted, current) => {
         const p = (persisted || {}) as Partial<AppState>
@@ -719,6 +768,8 @@ export const useStore = create<AppState>()(
           ...p,
           tracks: p.tracks || current.tracks,
           videos: p.videos || current.videos,
+          photos: p.photos || current.photos,
+          videoQueue: p.videoQueue || current.videoQueue,
           deviceRoots: p.deviceRoots || current.deviceRoots,
           savedQueues: p.savedQueues || current.savedQueues,
           playbackProfiles: p.playbackProfiles || current.playbackProfiles,

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useStore } from '../store'
 import { getNativeScanState, importNativeMedia, nativeMediaSupported, refreshNativeStreamUrls } from '../utils/nativeMedia'
+import { importNativePhotos } from '../utils/photos'
 import { getNative } from '../utils/native'
 
 // Silent background media library sync (Android MediaStore / iOS):
@@ -42,6 +43,13 @@ export default function MediaAutoScanner() {
     lastRun.current = Date.now()
     try {
       await importNativeMedia('all')
+      // Photos are loaded quietly when the photo permission is already allowed.
+      try {
+        const n = getNative() as any
+        if (n && typeof n.hasMediaPermission === 'function' && (await n.hasMediaPermission('photo'))) {
+          await importNativePhotos({ silent: true })
+        }
+      } catch { /* photos stay as they are */ }
     } catch {
       /* the scan state keeps the reason; Settings diagnostics shows it */
     } finally {

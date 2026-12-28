@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Playlist } from '../types'
-import { Check, Plus, Loader2, Trash2 } from 'lucide-react'
+import { Check, Plus, Loader2, Trash2, MoreVertical } from 'lucide-react'
 
 /** Round selection indicator shown on a selected song or video. */
 export function SelectionCheck({ selected }: { selected: boolean }) {
@@ -11,19 +11,35 @@ export function SelectionCheck({ selected }: { selected: boolean }) {
   )
 }
 
-/** Action bar for the current multi-selection. */
-export function BulkActionBar({ show, count, total, onSelectAll, onCancel, children }: {
+/**
+ * Fixed action bar for the current multi-selection.
+ * It stays at the top of the screen while the list scrolls. Main actions (Delete, Share,
+ * Favourite) stay visible; extra actions go into the three-dot menu.
+ */
+export function BulkActionBar({ show, count, total, onSelectAll, onCancel, children, more }: {
   show: boolean
   count: number
   total: number
   onSelectAll: () => void
   onCancel: () => void
   children: React.ReactNode
+  more?: React.ReactNode
 }) {
+  const [moreOpen, setMoreOpen] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (!show) setMoreOpen(false) }, [show])
+  useEffect(() => {
+    if (!moreOpen) return
+    const onDoc = (e: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setMoreOpen(false)
+    }
+    document.addEventListener('pointerdown', onDoc)
+    return () => document.removeEventListener('pointerdown', onDoc)
+  }, [moreOpen])
   if (!show) return null
   const disabled = count === 0
   return (
-    <div className="bulk-bar" role="toolbar" aria-label="Selected items actions">
+    <div className="bulk-bar" role="toolbar" aria-label="Selected items actions" ref={rootRef}>
       <div className="bulk-bar-head">
         <strong role="status">{count} selected</strong>
         <div className="row" style={{ gap: 6, marginLeft: 'auto' }}>
@@ -32,7 +48,23 @@ export function BulkActionBar({ show, count, total, onSelectAll, onCancel, child
         </div>
       </div>
       <div className="row bulk-bar-actions" aria-disabled={disabled}>
-        {disabled ? <span style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Tap items to select them.</span> : children}
+        {disabled ? <span style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Tap items to select them.</span> : (
+          <>
+            {children}
+            {more && (
+              <span className="bulk-more-wrap">
+                <button type="button" className="btn btn-ghost bulk-btn" onClick={() => setMoreOpen(o => !o)} aria-haspopup="menu" aria-expanded={moreOpen} aria-label="More actions" title="More actions">
+                  <MoreVertical size={15} /> More
+                </button>
+                {moreOpen && (
+                  <div className="bulk-more-menu" role="menu" onClick={() => setMoreOpen(false)}>
+                    {more}
+                  </div>
+                )}
+              </span>
+            )}
+          </>
+        )}
       </div>
     </div>
   )

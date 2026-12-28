@@ -6,6 +6,16 @@ export function formatTime(sec: number, forceHours = false): string {
   if (h > 0 || forceHours) return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
   return `${m}:${s.toString().padStart(2, '0')}`
 }
+/** Clock timestamp for seek indicators: always two-digit minutes (02:25), hours when needed (01:05:30). */
+export function formatClock(sec: number, forceHours = false): string {
+  if (!isFinite(sec) || sec < 0) sec = 0
+  const total = Math.floor(sec)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  if (h > 0 || forceHours) return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+}
 /** Duration for display (not a timestamp). Compact: "1h 10m", "2h 20m", "45m". Long: "1 hour 10 minutes". */
 export function formatDuration(sec: number, style: 'compact' | 'long' = 'compact'): string {
   if (!isFinite(sec) || sec <= 0) return style === 'long' ? '0 minutes' : '0m'

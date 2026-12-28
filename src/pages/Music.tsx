@@ -289,9 +289,11 @@ export default function Music() {
 
       {toast && <div style={{ fontSize: 12, color: 'var(--accent)', marginBottom: 8 }} role="status">{toast}</div>}
 
-      <BulkActionBar show={selectMode} count={selectedTracks.length} total={filtered.length} onSelectAll={selectAll} onCancel={cancelSelection}>
+      <BulkActionBar show={selectMode} count={selectedTracks.length} total={filtered.length} onSelectAll={selectAll} onCancel={cancelSelection}
+        more={(
+          <button type="button" role="menuitem" className="btn btn-ghost bulk-btn" style={{ justifyContent: 'flex-start', width: '100%' }} onClick={() => setPlOpen(true)}><ListPlus size={14} /> Add to playlist</button>
+        )}>
         <button type="button" className="btn btn-ghost bulk-btn" onClick={() => void shareSelected()} disabled={busy}>{busy ? <Loader2 size={14} /> : <Share2 size={14} />} Share</button>
-        <button type="button" className="btn btn-ghost bulk-btn" onClick={() => setPlOpen(true)}><ListPlus size={14} /> Add to playlist</button>
         <button type="button" className="btn btn-ghost bulk-btn" onClick={toggleFavSelected}><Heart size={14} fill={selectedAllFav ? 'currentColor' : 'none'} /> {selectedAllFav ? 'Remove from favourites' : 'Add to favourites'}</button>
         <button type="button" className="btn btn-ghost bulk-btn" style={{ color: 'var(--danger)' }} onClick={() => setDelOpen(true)}><Trash2 size={14} /> Delete</button>
       </BulkActionBar>

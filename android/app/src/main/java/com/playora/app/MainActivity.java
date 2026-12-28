@@ -555,20 +555,26 @@ public class MainActivity extends AppCompatActivity {
         return ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED;
     }
 
+    private static boolean isPhotoKind(String kind) {
+        return "photo".equals(kind) || "photos".equals(kind) || "image".equals(kind) || "images".equals(kind);
+    }
+
     private List<String> permsFor(String kind) {
         List<String> perms = new ArrayList<>();
         boolean wantAudio = "audio".equals(kind) || "all".equals(kind);
         boolean wantVideo = "video".equals(kind) || "all".equals(kind);
+        boolean wantPhoto = isPhotoKind(kind) || "all".equals(kind);
         if (Build.VERSION.SDK_INT >= 34) {
             if (wantAudio) perms.add(PERM_AUDIO);
-            if (wantVideo) {
-                perms.add(PERM_VIDEO);
+            if (wantVideo || wantPhoto) {
                 perms.add(PERM_SELECTED);
+                if (wantVideo) perms.add(PERM_VIDEO);
+                if (wantPhoto) perms.add(PERM_IMAGES);
             }
         } else if (Build.VERSION.SDK_INT >= 33) {
-            // PLAYORA reads music and videos only. Photos are never requested.
             if (wantAudio) perms.add(PERM_AUDIO);
             if (wantVideo) perms.add(PERM_VIDEO);
+            if (wantPhoto) perms.add(PERM_IMAGES);
         } else {
             perms.add(PERM_STORAGE);
             // Android 9 and 10 need write access to delete, rename and save converted MP3 files.
@@ -589,8 +595,11 @@ public class MainActivity extends AppCompatActivity {
         String k = kind == null ? "all" : kind;
         boolean wantsAudio = "audio".equals(k) || "all".equals(k);
         boolean wantsVideo = "video".equals(k) || "all".equals(k);
-        if (!wantsVideo) return false;
-        return granted(PERM_SELECTED) && !granted(PERM_VIDEO) && (!wantsAudio || granted(PERM_AUDIO));
+        boolean wantsPhoto = isPhotoKind(k) || "all".equals(k);
+        if (!wantsVideo && !wantsPhoto) return false;
+        boolean videoOk = !wantsVideo || granted(PERM_VIDEO);
+        boolean photoOk = !wantsPhoto || granted(PERM_IMAGES);
+        return granted(PERM_SELECTED) && !(videoOk && photoOk) && (!wantsAudio || granted(PERM_AUDIO));
     }
 
     /** True when the media collection for this kind can be read (full or limited access). */
@@ -598,6 +607,7 @@ public class MainActivity extends AppCompatActivity {
         if (allGranted(permsFor(kind))) return true;
         if (isLimitedVisual(kind)) return true;
         if (Build.VERSION.SDK_INT >= 33 && "audio".equals(kind)) return granted(PERM_AUDIO);
+        if (Build.VERSION.SDK_INT >= 33 && isPhotoKind(kind)) return granted(PERM_IMAGES);
         return false;
     }
 
@@ -643,6 +653,7 @@ public class MainActivity extends AppCompatActivity {
             ContentResolver cr = getContentResolver();
             cr.registerContentObserver(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, mediaObserver);
             cr.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, mediaObserver);
+            cr.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, mediaObserver);
             cr.registerContentObserver(MediaStore.Files.getContentUri("external"), true, mediaObserver);
             Log.i(TAG, "media observer registered");
         } catch (Throwable t) {
@@ -1383,6 +1394,35 @@ public class MainActivity extends AppCompatActivity {
         return obj;
     }
 
+    private JSONObject photoJson(Cursor c, Uri baseUri, long id) {
+        JSONObject obj = new JSONObject();
+        try {
+            Uri contentUri = ContentUris.withAppendedId(baseUri, id);
+            String uriStr = contentUri.toString();
+            obj.put("id", String.valueOf(id));
+            obj.put("uri", uriStr);
+            String streamUrl = mediaUrl(uriStr);
+            obj.put("url", streamUrl != null ? streamUrl : uriStr);
+            String name = safeName(c, c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME));
+            obj.put("name", name);
+            String display = name;
+            int dot = display.lastIndexOf('.');
+            if (dot > 0) display = display.substring(0, dot);
+            obj.put("title", display);
+            obj.put("size", safeLong(c, c.getColumnIndex(MediaStore.MediaColumns.SIZE)));
+            obj.put("lastModified", safeLong(c, c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)) * 1000);
+            obj.put("width", safeInt(c, c.getColumnIndex("width")));
+            obj.put("height", safeInt(c, c.getColumnIndex("height")));
+            obj.put("path", safeName(c, c.getColumnIndex(MediaStore.MediaColumns.DATA)));
+            obj.put("mime", safeName(c, c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)));
+            if (Build.VERSION.SDK_INT >= 29) {
+                obj.put("bucket", safeName(c, c.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)));
+            }
+            obj.put("kind", "photo");
+        } catch (Exception e) { }
+        return obj;
+    }
+
     private JSONObject audioJson(Cursor c, Uri baseUri, long id) {
         JSONObject obj = new JSONObject();
         try {
@@ -1580,7 +1620,46 @@ public class MainActivity extends AppCompatActivity {
                 }
                 out.put("error", "");
 
-                if (isAudio) {
+                if (isPhotoKind(kind)) {
+                    int photoCount = 0;
+                    for (String vol : vols) {
+                        Cursor c = null;
+                        try {
+                            Uri collection = MediaStore.Images.Media.getContentUri(vol);
+                            List<String> proj = new ArrayList<>();
+                            proj.add(MediaStore.Images.Media._ID);
+                            proj.add(MediaStore.Images.Media.DISPLAY_NAME);
+                            proj.add(MediaStore.Images.Media.SIZE);
+                            proj.add(MediaStore.Images.Media.DATE_MODIFIED);
+                            proj.add(MediaStore.Images.Media.DATA);
+                            proj.add(MediaStore.Images.Media.MIME_TYPE);
+                            proj.add("width");
+                            proj.add("height");
+                            if (Build.VERSION.SDK_INT >= 29) proj.add(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME);
+                            c = getContentResolver().query(collection, proj.toArray(new String[0]), null, null, null);
+                            if (c == null) {
+                                errors.put("Photo query returned no cursor on " + vol);
+                                continue;
+                            }
+                            int idIdx = c.getColumnIndex(MediaStore.Images.Media._ID);
+                            if (idIdx < 0) { errors.put("Missing _ID column on " + vol); continue; }
+                            while (c.moveToNext()) {
+                                try {
+                                    long id = c.getLong(idIdx);
+                                    items.put(photoJson(c, collection, id));
+                                    photoCount++;
+                                } catch (Exception rowErr) {
+                                    errors.put("Photo row error: " + String.valueOf(rowErr.getMessage()));
+                                }
+                            }
+                        } catch (Exception e) {
+                            errors.put("Photo " + vol + ": " + e.getClass().getSimpleName() + " " + String.valueOf(e.getMessage()));
+                        } finally {
+                            try { if (c != null) c.close(); } catch (Exception e) { }
+                        }
+                    }
+                    diag.put("photoCount", photoCount);
+                } else if (isAudio) {
                     int audioCount = 0;
                     for (String vol : vols) {
                         Cursor c = null;
@@ -3416,18 +3495,21 @@ public class MainActivity extends AppCompatActivity {
                     bmp = getContentResolver().loadThumbnail(uri, new Size(320, 180), null);
                 } catch (Exception e) { bmp = null; }
             }
+            boolean isImage = uriStr.contains("/images/") || uriStr.startsWith("content://media/external/images");
             if (bmp == null) {
                 try {
                     String idStr = uri.getLastPathSegment();
                     if (idStr != null) {
                         long id = Long.parseLong(idStr);
-                        bmp = MediaStore.Video.Thumbnails.getThumbnail(getContentResolver(), id,
+                        bmp = isImage
+                                ? MediaStore.Images.Thumbnails.getThumbnail(getContentResolver(), id, MediaStore.Images.Thumbnails.MINI_KIND, null)
+                                : MediaStore.Video.Thumbnails.getThumbnail(getContentResolver(), id,
                                 MediaStore.Video.Thumbnails.MINI_KIND, null);
                     }
                 } catch (Exception e) { bmp = null; }
             }
-            // A black frame is not useful: try a frame from the file itself.
-            if (bmp == null || isMostlyBlack(bmp)) {
+            // A black frame is not useful: try a frame from the file itself (videos only).
+            if (!isImage && (bmp == null || isMostlyBlack(bmp))) {
                 if (bmp != null) { try { bmp.recycle(); } catch (Throwable t) { } bmp = null; }
                 MediaMetadataRetriever mmr = null;
                 try {
@@ -3511,6 +3593,11 @@ public class MainActivity extends AppCompatActivity {
                             | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION)
                             : View.SYSTEM_UI_FLAG_VISIBLE);
                 }
+                if (!on) {
+                    View d = window.getDecorView();
+                    d.postDelayed(this::notifyWebViewResize, 50);
+                    d.postDelayed(this::notifyWebViewResize, 260);
+                }
                 Log.i(TAG, "immersive=" + on);
             } catch (Throwable t) {
                 Log.w(TAG, "applyImmersive failed", t);
@@ -3583,6 +3670,11 @@ public class MainActivity extends AppCompatActivity {
                     if (Build.VERSION.SDK_INT < 30) decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
                     // Tell the web UI that the bars no longer overlay the page.
                     evalJs("window.__playoraInsets && window.__playoraInsets(0,0,0,0)");
+                    // The window switched back from edge-to-edge. Android can keep the old measured
+                    // size for one frame (an empty strip at an edge). Ask for a fresh layout twice
+                    // and tell the page to recalculate its size.
+                    decor.postDelayed(this::notifyWebViewResize, 40);
+                    decor.postDelayed(this::notifyWebViewResize, 260);
                 }
                 if (on) {
                     decor.postDelayed(this::emitInsetsToWeb, 80);
@@ -3631,6 +3723,17 @@ public class MainActivity extends AppCompatActivity {
                 Log.w(TAG, "applyVideoStatusBarVisible failed", t);
             }
         });
+    }
+
+    /** Asks the WebView for a fresh layout and tells the page that the window size changed. */
+    private void notifyWebViewResize() {
+        try {
+            if (webView != null) {
+                webView.requestLayout();
+                webView.invalidate();
+            }
+        } catch (Throwable t) { }
+        try { evalJs("window.dispatchEvent(new Event('resize'))"); } catch (Throwable t) { }
     }
 
     /** Sends the current system bar and cutout insets (in CSS pixels) to the web player. */
